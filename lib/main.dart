@@ -75,6 +75,7 @@ Future<void> main() async {
   runApp(
     ProviderScope(
       overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
         databaseProvider.overrideWithValue(database),
         apiClientProvider.overrideWithValue(apiClient),
         authRepoProvider.overrideWithValue(authRepo),

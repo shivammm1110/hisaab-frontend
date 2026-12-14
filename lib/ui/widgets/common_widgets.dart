@@ -7,6 +7,62 @@ import '../../domain/errors.dart';
 import '../../domain/models.dart';
 import '../../domain/money.dart';
 
+class HisaabLogoMark extends StatelessWidget {
+  const HisaabLogoMark({
+    super.key,
+    this.size = 44,
+    this.radius,
+    this.withShadow = true,
+  });
+
+  final double size;
+  final double? radius;
+  final bool withShadow;
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveRadius = radius ?? size * 0.27;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: HisaabColors.surface,
+        borderRadius: BorderRadius.circular(effectiveRadius),
+        boxShadow: withShadow
+            ? const [
+                BoxShadow(
+                  color: Color(0x246741C8),
+                  blurRadius: 16,
+                  offset: Offset(0, 6),
+                ),
+              ]
+            : null,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(effectiveRadius),
+        child: Image.asset(
+          'assets/images/hisaab_logo.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => Container(
+            decoration: const BoxDecoration(gradient: HisaabColors.heroGradient),
+            alignment: Alignment.center,
+            child: Text(
+              'H₹',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+                fontSize: size * 0.42,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class SoftCard extends StatelessWidget {
   const SoftCard({
     super.key,

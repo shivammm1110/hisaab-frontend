@@ -26,6 +26,8 @@ import '../ui/screens/personal/personal_form_screen.dart';
 import '../ui/screens/personal/personal_list_screen.dart';
 import '../ui/screens/public/invite_preview_screen.dart';
 import '../ui/screens/public/landing_screen.dart';
+import '../ui/screens/public/onboarding_screen.dart';
+import '../ui/screens/public/splash_screen.dart';
 import '../ui/screens/secondary/data_settings_screen.dart';
 import '../ui/screens/secondary/notifications_screen.dart';
 import '../ui/screens/secondary/personal_reports_screen.dart';
@@ -45,26 +47,36 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.onDispose(refreshNotifier.dispose);
 
   return GoRouter(
-    initialLocation: '/',
+    initialLocation: '/splash',
     refreshListenable: refreshNotifier,
     redirect: (context, state) {
       final user = ref.read(authRepoProvider).currentUser;
       final loc = state.matchedLocation;
 
       final isInvite = loc.startsWith('/invite/');
+      final isSplash = loc == '/splash';
       final isPublicOrAuth = loc == '/' ||
+          loc == '/onboarding' ||
           loc == '/login' ||
           loc == '/register' ||
           loc == '/verify' ||
           loc == '/forgot-password' ||
           loc == '/reset-password';
 
-      if (isInvite) return null;
+      if (isInvite || isSplash) return null;
       if (user == null && !isPublicOrAuth) return '/login';
       if (user != null && isPublicOrAuth) return '/dashboard';
       return null;
     },
     routes: [
+      GoRoute(
+        path: '/splash',
+        builder: (_, _) => const SplashScreen(),
+      ),
+      GoRoute(
+        path: '/onboarding',
+        builder: (_, _) => const OnboardingScreen(),
+      ),
       GoRoute(
         path: '/',
         builder: (_, _) => const LandingScreen(),

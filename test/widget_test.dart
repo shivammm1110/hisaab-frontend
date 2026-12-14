@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hisaab/app/app.dart';
 import 'package:hisaab/app/theme.dart';
 import 'package:hisaab/data/local_auth_repository.dart';
@@ -26,16 +27,26 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
     final db = LocalHisaabDatabase.inMemory(seedDemo: false);
 
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
           databaseProvider.overrideWithValue(db),
         ],
         child: const HisaabApp(),
       ),
     );
+    await tester.pump();
+    expect(find.text('Hisaab'), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    // Fresh launch finishes Splash -> shows Onboarding; Skip opens LandingScreen
+    expect(find.text('All Your Cashflow in One Clear View'), findsOneWidget);
+    await tester.tap(find.text('Skip'));
     await tester.pumpAndSettle();
 
     // Verify exact brand theme tokens
@@ -98,11 +109,14 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
     final db = LocalHisaabDatabase.inMemory(seedDemo: false);
 
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
           databaseProvider.overrideWithValue(db),
         ],
         child: const HisaabApp(),
@@ -145,10 +159,13 @@ void main() {
     final spyGroup = _SpyGroupRepository(LocalGroupRepository(db));
     final spyNotifications =
         _SpyNotificationRepository(LocalNotificationRepository(db));
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
 
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
           databaseProvider.overrideWithValue(db),
           authRepoProvider.overrideWithValue(spyAuth),
           personalRepoProvider.overrideWithValue(spyPersonal),
@@ -323,6 +340,82 @@ void main() {
     await tester.tap(find.byTooltip('Archive').first);
     await tester.pumpAndSettle();
     expect(find.text('Could not update archive status'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Animated splash transitions to 4-page onboarding, persists completion, and skips on next launch',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+
+    // 1. Starts on animated SplashScreen showing brand logo & tagline
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      find.text('Track every rupee. Split fairly, settle calmly.'),
+      findsOneWidget,
+    );
+    expect(find.byType(Image), findsOneWidget);
+
+    // 2. Completing splash animation routes to Onboarding page 1
+    await tester.pumpAndSettle();
+    expect(find.text('All Your Cashflow in One Clear View'), findsOneWidget);
+    expect(find.text('3-Tap Personal Tracking'), findsOneWidget);
+
+    // 3. Advance through all 4 informative slides
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.text('Split Bills Fair to the Exact Paisa'), findsOneWidget);
+    expect(find.text('Find Friends by Phone or Invite Link'), findsOneWidget);
+
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Settle Calmly—Only After Payer Confirms'),
+      findsOneWidget,
+    );
+    expect(find.text('Confirm or Reject Requests'), findsOneWidget);
+
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fast Startup. Atomic Financial Safety.'), findsOneWidget);
+    expect(find.text('Get Started'), findsOneWidget);
+
+    // 4. Get Started persists onboarding completion and enters LandingScreen
+    await tester.tap(find.text('Get Started'));
+    await tester.pumpAndSettle();
+    expect(prefs.getBool('hisaab_onboarding_completed'), isTrue);
+    expect(find.text('Continue with Demo Data'), findsOneWidget);
+
+    // 5. Re-launching with persisted preference skips Onboarding directly to LandingScreen
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Continue with Demo Data'), findsOneWidget);
+    expect(find.text('All Your Cashflow in One Clear View'), findsNothing);
   });
 }
 

@@ -93,23 +93,7 @@ class HisaabShell extends ConsumerWidget {
           ? AppBar(
               title: Row(
                 children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      gradient: HisaabColors.heroGradient,
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                    alignment: Alignment.center,
-                    child: const Text(
-                      '₹',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 17,
-                      ),
-                    ),
-                  ),
+                  const HisaabLogoMark(size: 32, radius: 10, withShadow: false),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -436,23 +420,7 @@ class _DesktopSidebar extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  gradient: HisaabColors.heroGradient,
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                alignment: Alignment.center,
-                child: const Text(
-                  '₹',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
+              const HisaabLogoMark(size: 38, radius: 12, withShadow: false),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

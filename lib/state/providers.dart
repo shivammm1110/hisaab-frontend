@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/api_client.dart';
 import '../data/local_auth_repository.dart';
@@ -12,6 +13,35 @@ import '../data/local_report_repository.dart';
 import '../data/repositories.dart';
 import '../domain/dates.dart';
 import '../domain/models.dart';
+
+final sharedPreferencesProvider = Provider<SharedPreferences?>((ref) => null);
+
+class OnboardingCompletedNotifier extends Notifier<bool> {
+  static const _storageKey = 'hisaab_onboarding_completed';
+
+  @override
+  bool build() {
+    final prefs = ref.watch(sharedPreferencesProvider);
+    return prefs?.getBool(_storageKey) ?? false;
+  }
+
+  Future<void> markCompleted() async {
+    state = true;
+    final prefs = ref.read(sharedPreferencesProvider);
+    await prefs?.setBool(_storageKey, true);
+  }
+
+  Future<void> reset() async {
+    state = false;
+    final prefs = ref.read(sharedPreferencesProvider);
+    await prefs?.remove(_storageKey);
+  }
+}
+
+final onboardingCompletedProvider =
+    NotifierProvider<OnboardingCompletedNotifier, bool>(
+  OnboardingCompletedNotifier.new,
+);
 
 final databaseProvider = Provider<LocalHisaabDatabase>((ref) {
   throw UnimplementedError('databaseProvider must be overridden at startup');

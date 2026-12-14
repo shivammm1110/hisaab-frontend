@@ -50,23 +50,7 @@ class _LandingScreenState extends ConsumerState<LandingScreen> {
                     children: [
                       Row(
                         children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              gradient: HisaabColors.heroGradient,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            alignment: Alignment.center,
-                            child: const Text(
-                              '₹',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 21,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
+                          const HisaabLogoMark(size: 40, radius: 13),
                           const SizedBox(width: 10),
                           Text(
                             'Hisaab',
@@ -215,13 +199,25 @@ class _LandingScreenState extends ConsumerState<LandingScreen> {
                   ),
                   const SizedBox(height: 18),
                   Center(
-                    child: TextButton.icon(
-                      onPressed: () {
-                        ref.read(databaseProvider).ensureDemoSeeded();
-                        context.push('/invite/${SeedData.demoInviteRawToken}');
-                      },
-                      icon: const Icon(Icons.link_rounded, size: 18),
-                      label: const Text('Preview sample group invite link'),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        TextButton.icon(
+                          onPressed: () {
+                            ref.read(databaseProvider).ensureDemoSeeded();
+                            context.push('/invite/${SeedData.demoInviteRawToken}');
+                          },
+                          icon: const Icon(Icons.link_rounded, size: 18),
+                          label: const Text('Preview sample group invite link'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => context.go('/onboarding'),
+                          icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                          label: const Text('App highlights tour'),
+                        ),
+                      ],
                     ),
                   ),
                 ],
