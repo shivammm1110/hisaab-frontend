@@ -1,0 +1,387 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../../app/theme.dart';
+import '../../../domain/balance_calculator.dart';
+import '../../../domain/dates.dart';
+import '../../../domain/models.dart';
+import '../../../domain/money.dart';
+import '../../../state/providers.dart';
+import '../../widgets/common_widgets.dart';
+import '../../widgets/group_header_shell.dart';
+
+class GroupExpensesScreen extends ConsumerStatefulWidget {
+  const GroupExpensesScreen({super.key, required this.groupId});
+
+  final String groupId;
+
+  @override
+  ConsumerState<GroupExpensesScreen> createState() =>
+      _GroupExpensesScreenState();
+}
+
+class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
+  final _searchCtrl = TextEditingController();
+  String? _memberFilter;
+  String? _categoryFilter;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final categories = ref.watch(categoriesByIdProvider);
+    final ext = context.hisaab;
+
+    return GroupHeaderScaffold(
+      groupId: widget.groupId,
+      activeTab: GroupSectionTab.expenses,
+      floatingActionButton: Builder(
+        builder: (ctx) {
+          final detail = ref.read(groupRepoProvider).getGroupDetail(widget.groupId);
+          if (detail.group.isArchived) return const SizedBox.shrink();
+          return FloatingActionButton.extended(
+            onPressed: () =>
+                context.push('/groups/${widget.groupId}/expenses/new'),
+            backgroundColor: Theme.of(context).colorScheme.primary,
+            foregroundColor: Colors.white,
+            icon: const Icon(Icons.add_rounded),
+            label: const Text('Add expense'),
+          );
+        },
+      ),
+      builder: (context, detail) {
+        final memberById = {for (final m in detail.members) m.id: m};
+        final q = _searchCtrl.text.trim().toLowerCase();
+
+        final filtered = detail.expenses.where((e) {
+          if (q.isNotEmpty && !e.title.toLowerCase().contains(q)) {
+            return false;
+          }
+          if (_categoryFilter != null && e.categoryId != _categoryFilter) {
+            return false;
+          }
+          if (_memberFilter != null) {
+            final involved = e.payers.any((p) => p.memberId == _memberFilter) ||
+                e.splits.any((s) => s.memberId == _memberFilter);
+            if (!involved) return false;
+          }
+          return true;
+        }).toList();
+
+        final grouped = <String, List<Expense>>{};
+        for (final e in filtered) {
+          grouped.putIfAbsent(e.expenseDate, () => []).add(e);
+        }
+        final days = grouped.keys.toList()..sort((a, b) => b.compareTo(a));
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Search group expenses...',
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() {});
+                              },
+                              icon: const Icon(Icons.close_rounded),
+                            )
+                          : null,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Filter expenses',
+                  style: IconButton.styleFrom(
+                    backgroundColor: (_memberFilter != null || _categoryFilter != null)
+                        ? Theme.of(context).colorScheme.primary
+                        : Theme.of(context).colorScheme.secondary,
+                    foregroundColor: (_memberFilter != null || _categoryFilter != null)
+                        ? Colors.white
+                        : Theme.of(context).colorScheme.primary,
+                    minimumSize: const Size(50, 50),
+                  ),
+                  onPressed: () => _openFilterSheet(context, detail.members),
+                  icon: const Icon(Icons.tune_rounded),
+                ),
+              ],
+            ),
+            if (_memberFilter != null || _categoryFilter != null) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  if (_memberFilter != null)
+                    InputChip(
+                      label: Text(
+                        memberById[_memberFilter]?.displayName ?? 'Member',
+                      ),
+                      onDeleted: () => setState(() => _memberFilter = null),
+                    ),
+                  if (_categoryFilter != null)
+                    InputChip(
+                      label: Text(
+                        categories[_categoryFilter]?.name ?? 'Category',
+                      ),
+                      onDeleted: () => setState(() => _categoryFilter = null),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 14),
+            if (filtered.isEmpty)
+              EmptyStateCard(
+                icon: Icons.receipt_long_rounded,
+                title: 'No group expenses yet',
+                subtitle: detail.group.isArchived
+                    ? 'This group is archived.'
+                    : 'Add an expense to split it among members.',
+                actionLabel: detail.group.isArchived ? null : 'Add expense',
+                onAction: detail.group.isArchived
+                    ? null
+                    : () => context.push('/groups/${widget.groupId}/expenses/new'),
+              )
+            else
+              for (final day in days) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                  child: Text(
+                    CalendarDate.formatFriendlyDay(day),
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(color: ext.mutedText),
+                  ),
+                ),
+                SoftCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < grouped[day]!.length; i++) ...[
+                        if (i > 0) const Divider(height: 1),
+                        _GroupExpenseRow(
+                          expense: grouped[day]![i],
+                          callerMemberId: detail.callerMember.id,
+                          membersById: memberById,
+                          category: categories[grouped[day]![i].categoryId],
+                          onTap: () => context.push(
+                            '/groups/${widget.groupId}/expenses/${grouped[day]![i].id}',
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _openFilterSheet(
+    BuildContext context,
+    List<GroupMember> members,
+  ) async {
+    final cats = ref
+        .read(personalRepoProvider)
+        .listCategories(kind: TransactionKind.expense);
+    var mFilter = _memberFilter;
+    var cFilter = _categoryFilter;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => Container(
+          decoration: BoxDecoration(
+            color: context.hisaab.cardSurface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Filter expenses',
+                style: Theme.of(ctx).textTheme.headlineMedium,
+              ),
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String?>(
+                initialValue: mFilter,
+                decoration: const InputDecoration(labelText: 'Member involved'),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('Anyone'),
+                  ),
+                  for (final m in members)
+                    DropdownMenuItem<String?>(
+                      value: m.id,
+                      child: Text(m.displayName),
+                    ),
+                ],
+                onChanged: (v) => setModal(() => mFilter = v),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String?>(
+                initialValue: cFilter,
+                decoration: const InputDecoration(labelText: 'Category'),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('All categories'),
+                  ),
+                  for (final c in cats)
+                    DropdownMenuItem<String?>(
+                      value: c.id,
+                      child: Text(c.name),
+                    ),
+                ],
+                onChanged: (v) => setModal(() => cFilter = v),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          _memberFilter = null;
+                          _categoryFilter = null;
+                        });
+                        Navigator.of(ctx).pop();
+                      },
+                      child: const Text('Clear'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      onPressed: () {
+                        setState(() {
+                          _memberFilter = mFilter;
+                          _categoryFilter = cFilter;
+                        });
+                        Navigator.of(ctx).pop();
+                      },
+                      child: const Text('Apply'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupExpenseRow extends StatelessWidget {
+  const _GroupExpenseRow({
+    required this.expense,
+    required this.callerMemberId,
+    required this.membersById,
+    required this.category,
+    required this.onTap,
+  });
+
+  final Expense expense;
+  final String callerMemberId;
+  final Map<String, GroupMember> membersById;
+  final Category? category;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = context.hisaab;
+    final catColor = Color(category?.colorValue ?? 0xFF6741C8);
+    final impact = BalanceCalculator.impactForMember(expense, callerMemberId);
+
+    final payerSummary = expense.payers.length == 1
+        ? 'Paid by ${membersById[expense.payers.first.memberId]?.displayName ?? 'Member'}'
+        : 'Paid by ${expense.payers.length} people';
+
+    final String impactLabel;
+    final Color impactColor;
+    switch (impact.kind) {
+      case ExpenseImpactKind.lent:
+        impactLabel = 'you lent ${Money.formatInr(impact.netPaise)}';
+        impactColor = ext.positiveColor;
+      case ExpenseImpactKind.borrowed:
+        impactLabel = 'you borrowed ${Money.formatInr(impact.netPaise)}';
+        impactColor = ext.negativeColor;
+      case ExpenseImpactKind.settled:
+        impactLabel = 'settled';
+        impactColor = ext.mutedText;
+      case ExpenseImpactKind.notInvolved:
+        impactLabel = 'not involved';
+        impactColor = ext.mutedText;
+    }
+
+    return ListTile(
+      onTap: onTap,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      leading: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: catColor.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Icon(
+          categoryIconData(category?.iconKey ?? 'category'),
+          color: catColor,
+          size: 21,
+        ),
+      ),
+      title: Text(
+        expense.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      subtitle: Text(
+        '$payerSummary · ${expense.splitType.label}',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      trailing: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Text(
+            Money.formatInr(expense.totalPaise),
+            style: tabularStyle(Theme.of(context).textTheme.titleMedium),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            impactLabel,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: impactColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

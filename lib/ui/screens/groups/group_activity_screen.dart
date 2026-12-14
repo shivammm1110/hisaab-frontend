@@ -1,0 +1,171 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../../app/theme.dart';
+import '../../../domain/dates.dart';
+import '../../../domain/models.dart';
+import '../../widgets/common_widgets.dart';
+import '../../widgets/group_header_shell.dart';
+
+class GroupActivityScreen extends ConsumerStatefulWidget {
+  const GroupActivityScreen({super.key, required this.groupId});
+
+  final String groupId;
+
+  @override
+  ConsumerState<GroupActivityScreen> createState() =>
+      _GroupActivityScreenState();
+}
+
+class _GroupActivityScreenState extends ConsumerState<GroupActivityScreen> {
+  String _filterGroup = 'All';
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = context.hisaab;
+
+    return GroupHeaderScaffold(
+      groupId: widget.groupId,
+      activeTab: GroupSectionTab.activity,
+      builder: (context, detail) {
+        final items = detail.activities.where((a) {
+          if (_filterGroup == 'All') return true;
+          return a.action.filterGroup == _filterGroup;
+        }).toList();
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final f in const [
+                    'All',
+                    'Expense',
+                    'Settlement',
+                    'Member',
+                    'Group',
+                    'Invite',
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(f),
+                        selected: _filterGroup == f,
+                        onSelected: (_) => setState(() => _filterGroup = f),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (items.isEmpty)
+              SoftCard(
+                child: Text(
+                  'No matching activity yet.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: ext.mutedText,
+                      ),
+                ),
+              )
+            else
+              SoftCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (var i = 0; i < items.length; i++) ...[
+                      if (i > 0) const Divider(height: 1),
+                      _ActivityTile(
+                        activity: items[i],
+                        groupId: widget.groupId,
+                        expenseStillLive: detail.expenses.any(
+                          (e) => e.id == items[i].entityId,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ActivityTile extends StatelessWidget {
+  const _ActivityTile({
+    required this.activity,
+    required this.groupId,
+    required this.expenseStillLive,
+  });
+
+  final GroupActivity activity;
+  final String groupId;
+  final bool expenseStillLive;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = switch (activity.action) {
+      GroupActivityAction.settlementRequested => Icons.pending_actions_rounded,
+      GroupActivityAction.settlementConfirmed => Icons.check_circle_rounded,
+      GroupActivityAction.settlementRejected => Icons.cancel_outlined,
+      _ => switch (activity.action.filterGroup) {
+          'Expense' => Icons.receipt_long_rounded,
+          'Settlement' => Icons.check_circle_outline_rounded,
+          'Member' => Icons.person_outline_rounded,
+          'Invite' => Icons.link_rounded,
+          _ => Icons.groups_rounded,
+        },
+    };
+    final settlementStatus = activity.entityType == 'settlement'
+        ? SettlementStatusBadge.fromRaw(activity.metadata?['status'])
+        : null;
+
+    VoidCallback? onTap;
+    if (activity.entityType == 'expense' && expenseStillLive) {
+      onTap = () => context.push('/groups/$groupId/expenses/${activity.entityId}');
+    } else if (activity.entityType == 'settlement') {
+      onTap = () => context.push('/groups/$groupId/settle');
+    } else if (activity.entityType == 'member') {
+      onTap = () => context.go('/groups/$groupId/members');
+    }
+
+    return ListTile(
+      onTap: onTap,
+      leading: CircleAvatar(
+        backgroundColor: Theme.of(context).colorScheme.secondary,
+        child: Icon(
+          icon,
+          size: 18,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+      ),
+      title: Text(
+        activity.summary,
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+      ),
+      subtitle: Row(
+        children: [
+          Flexible(
+            child: Text(
+              CalendarDate.formatTimestamp(activity.createdAt),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          if (settlementStatus != null) ...[
+            const SizedBox(width: 8),
+            SettlementStatusBadge(status: settlementStatus),
+          ],
+        ],
+      ),
+      trailing: onTap != null
+          ? const Icon(Icons.chevron_right_rounded, size: 18)
+          : null,
+    );
+  }
+}
