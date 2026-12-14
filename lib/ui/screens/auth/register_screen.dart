@@ -24,9 +24,23 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   bool _obscure = true;
   bool _obscureConfirm = true;
   bool _confirmTouched = false;
+  bool _phoneTouched = false;
   bool _acceptedTerms = false;
   bool _submitting = false;
   String? _submitError;
+
+  String? get _phoneError {
+    final trimmed = _phoneCtrl.text.trim();
+    if (trimmed.isEmpty) {
+      return _phoneTouched
+          ? 'Phone number is required. Enter a 10-digit phone number.'
+          : null;
+    }
+    if (!RegExp(r'^\d{10}$').hasMatch(trimmed)) {
+      return 'Phone number must be exactly 10 digits.';
+    }
+    return null;
+  }
 
   @override
   void dispose() {
@@ -51,6 +65,19 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   }
 
   Future<void> _submit() async {
+    final rawPhone = _phoneCtrl.text.trim();
+    if (rawPhone.isEmpty || !RegExp(r'^\d{10}$').hasMatch(rawPhone)) {
+      final msg = rawPhone.isEmpty
+          ? 'Phone number is required. Enter a 10-digit phone number.'
+          : 'Phone number must be exactly 10 digits.';
+      setState(() {
+        _phoneTouched = true;
+        _submitError = msg;
+      });
+      showAppMessage(context, msg, isError: true);
+      return;
+    }
+
     if (_passCtrl.text != _confirmPassCtrl.text) {
       setState(() => _confirmTouched = true);
       showAppMessage(
@@ -76,13 +103,13 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
       _submitError = null;
     });
     try {
-      final normalizedPhone = PhoneUtils.normalize(_phoneCtrl.text);
+      PhoneUtils.normalizeTenDigit(rawPhone, field: 'phone');
       final authRepo = ref.read(authRepoProvider);
       final result = await authRepo.register(
         name: _nameCtrl.text,
         email: _emailCtrl.text,
         password: _passCtrl.text,
-        phone: normalizedPhone,
+        phone: rawPhone,
       );
       if (authRepo.currentUser != null) {
         ref.read(dataRevisionProvider.notifier).bump();
@@ -166,17 +193,19 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   const SizedBox(height: 14),
                   TextField(
                     controller: _phoneCtrl,
-                    keyboardType: TextInputType.phone,
+                    keyboardType: TextInputType.number,
                     textInputAction: TextInputAction.next,
                     onChanged: (_) {
-                      if (_submitError != null) {
-                        setState(() => _submitError = null);
-                      }
+                      setState(() {
+                        _phoneTouched = true;
+                        _submitError = null;
+                      });
                     },
-                    decoration: const InputDecoration(
-                      labelText: 'Phone number',
-                      hintText: '+91 98765 43210',
-                      prefixIcon: Icon(Icons.phone_outlined),
+                    decoration: InputDecoration(
+                      labelText: 'Phone number (10 digits)',
+                      hintText: '9876543210',
+                      errorText: _phoneError,
+                      prefixIcon: const Icon(Icons.phone_outlined),
                     ),
                   ),
                   const SizedBox(height: 14),

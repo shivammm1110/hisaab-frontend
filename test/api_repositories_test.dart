@@ -219,6 +219,7 @@ void main() {
         name: 'Priya Sharma',
         email: 'priya@example.com',
         password: 'HisaabStrong#2026',
+        phone: '9876543210',
       );
       expect(reg.user.emailVerified, false);
       expect(authRepo.currentUser, isNull);
@@ -828,6 +829,7 @@ void main() {
       expect(PhoneUtils.tryNormalize('12345'), isNull);
 
       String? capturedSignUpPhone;
+      String? capturedSignInIdentifier;
       List<dynamic>? capturedMemberUserIds;
 
       http.Response utf8Json(Object body, [int status = 200]) {
@@ -863,7 +865,23 @@ void main() {
               'id': actor.id,
               'name': actor.name,
               'email': actor.email,
-              'phone': capturedSignUpPhone,
+              'phone': '+91$capturedSignUpPhone',
+              'emailVerified': true,
+              'createdAt': '2026-12-12T00:00:00.000Z',
+              'updatedAt': '2026-12-12T00:00:00.000Z',
+            },
+          });
+        }
+        if (path == '/api/auth/sign-in/identifier' && req.method == 'POST') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          capturedSignInIdentifier = body['identifier'] as String?;
+          return utf8Json({
+            'token': 'tok',
+            'user': {
+              'id': actor.id,
+              'name': actor.name,
+              'email': actor.email,
+              'phone': '+919123456789',
               'emailVerified': true,
               'createdAt': '2026-12-12T00:00:00.000Z',
               'updatedAt': '2026-12-12T00:00:00.000Z',
@@ -1030,14 +1048,39 @@ void main() {
         getCurrentUser: () => authRepo.currentUser,
       );
 
+      // Non-10-digit or empty phone fails cleanly before request
+      await expectLater(
+        authRepo.register(
+          name: 'Bob',
+          email: 'bob@example.com',
+          password: 'HisaabStrong#2026',
+          phone: '91234',
+        ),
+        throwsA(
+          isA<AppException>().having(
+            (e) => e.message,
+            'message',
+            contains('10 digits'),
+          ),
+        ),
+      );
+
       final reg = await authRepo.register(
         name: 'Bob',
         email: 'bob@example.com',
         password: 'HisaabStrong#2026',
-        phone: '91234 56789',
+        phone: '9123456789',
       );
-      expect(capturedSignUpPhone, '+919123456789');
+      expect(capturedSignUpPhone, '9123456789');
       expect(reg.user.phone, '+919123456789');
+
+      // Login with 10-digit phone number routes through /api/auth/sign-in/identifier
+      final phoneLogin = await authRepo.login(
+        email: '9123456789',
+        password: 'HisaabStrong#2026',
+      );
+      expect(capturedSignInIdentifier, '+919123456789');
+      expect(phoneLogin.user.id, 'usr_bob');
 
       final matched = await groupRepo.searchUserByPhone('98765 43210');
       expect(matched?.name, 'Alice Verma');

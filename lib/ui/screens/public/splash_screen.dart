@@ -9,7 +9,7 @@ import '../../widgets/common_widgets.dart';
 class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({
     super.key,
-    this.duration = const Duration(milliseconds: 1650),
+    this.duration = const Duration(seconds: 5),
   });
 
   final Duration duration;
@@ -42,62 +42,90 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       TweenSequenceItem(
         tween: Tween(begin: 0.45, end: 1.08)
             .chain(CurveTween(curve: Curves.easeOutBack)),
-        weight: 55,
+        weight: 22,
       ),
       TweenSequenceItem(
         tween: Tween(begin: 1.08, end: 1.0)
             .chain(CurveTween(curve: Curves.easeInOut)),
-        weight: 45,
+        weight: 18,
+      ),
+      TweenSequenceItem(
+        tween: Tween(begin: 1.0, end: 1.03)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 30,
+      ),
+      TweenSequenceItem(
+        tween: Tween(begin: 1.03, end: 1.0)
+            .chain(CurveTween(curve: Curves.easeOut)),
+        weight: 30,
       ),
     ]).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.0, 0.52),
+        curve: const Interval(0.0, 0.90),
       ),
     );
 
     _logoRotation = Tween<double>(begin: -0.07, end: 0.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.0, 0.48, curve: Curves.easeOutCubic),
+        curve: const Interval(0.0, 0.25, curve: Curves.easeOutCubic),
       ),
     );
 
-    _haloScale = Tween<double>(begin: 0.65, end: 1.42).animate(
+    _haloScale = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween(begin: 0.65, end: 1.38)
+            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        weight: 35,
+      ),
+      TweenSequenceItem(
+        tween: Tween(begin: 1.38, end: 1.18)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 32,
+      ),
+      TweenSequenceItem(
+        tween: Tween(begin: 1.18, end: 1.44)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 33,
+      ),
+    ]).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.10, 0.85, curve: Curves.easeOutCubic),
+        curve: const Interval(0.04, 0.94),
       ),
     );
 
     _haloOpacity = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0.0, end: 0.55), weight: 35),
-      TweenSequenceItem(tween: Tween(begin: 0.55, end: 0.08), weight: 65),
+      TweenSequenceItem(tween: Tween(begin: 0.0, end: 0.55), weight: 25),
+      TweenSequenceItem(tween: Tween(begin: 0.55, end: 0.24), weight: 35),
+      TweenSequenceItem(tween: Tween(begin: 0.24, end: 0.42), weight: 25),
+      TweenSequenceItem(tween: Tween(begin: 0.42, end: 0.08), weight: 15),
     ]).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.08, 0.90),
+        curve: const Interval(0.04, 0.95),
       ),
     );
 
     _textFade = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.26, 0.68, curve: Curves.easeOut),
+      curve: const Interval(0.14, 0.38, curve: Curves.easeOut),
     );
 
     _textSlide = Tween<Offset>(
-      begin: const Offset(0, 0.24),
+      begin: const Offset(0, 0.22),
       end: Offset.zero,
     ).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.26, 0.70, curve: Curves.easeOutCubic),
+        curve: const Interval(0.14, 0.38, curve: Curves.easeOutCubic),
       ),
     );
 
     _progress = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.32, 0.96, curve: Curves.easeInOutCubic),
+      curve: const Interval(0.18, 0.98, curve: Curves.easeInOutCubic),
     );
 
     _controller.addStatusListener((status) {
@@ -135,11 +163,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         : HisaabColors.secondarySoft;
 
     return Scaffold(
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _completeSplash,
-        child: Container(
-          decoration: BoxDecoration(
+      body: Container(
+        decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
@@ -264,7 +289,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                             ),
                             const SizedBox(height: 14),
                             Text(
-                              'Tap anywhere to continue',
+                              'Preparing your smart ledger...',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
@@ -278,7 +303,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 }

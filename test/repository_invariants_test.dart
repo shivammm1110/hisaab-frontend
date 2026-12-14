@@ -131,6 +131,7 @@ void main() {
         name: 'Outsider',
         email: 'outsider@example.com',
         password: 'VeryStrongPassword#99',
+        phone: '9876500111',
       );
       await authRepo.verifyEmail(
         email: 'outsider@example.com',
@@ -177,6 +178,7 @@ void main() {
         name: 'Chen Wei Account',
         email: 'chen@example.com',
         password: 'StrongPassword#2026',
+        phone: '9876500222',
       );
       await authRepo.verifyEmail(
         email: 'chen@example.com',
@@ -293,12 +295,39 @@ void main() {
       );
       await authRepo.logout();
 
+      // Mandatory & exact 10-digit phone validation at registration
+      await expectLater(
+        authRepo.register(
+          name: 'Bad',
+          email: 'bad@example.com',
+          password: pw,
+          phone: '',
+        ),
+        throwsA(
+          isA<AppException>().having((e) => e.message, 'message', contains('required')),
+        ),
+      );
+      for (final invalidPhone in ['98765', '09876543210', '+919876543210']) {
+        await expectLater(
+          authRepo.register(
+            name: 'Bad',
+            email: 'bad@example.com',
+            password: pw,
+            phone: invalidPhone,
+          ),
+          throwsA(
+            isA<AppException>().having((e) => e.message, 'message', contains('10 digits')),
+          ),
+        );
+      }
+
+      // Duplicate phone rejected
       await expectLater(
         authRepo.register(
           name: 'Other',
           email: 'other@example.com',
           password: pw,
-          phone: '09876543210',
+          phone: '9876543210',
         ),
         throwsA(
           isA<AppException>().having(
@@ -308,6 +337,15 @@ void main() {
           ),
         ),
       );
+
+      // Login works with BOTH 10-digit phone number AND email address
+      final byPhone = await authRepo.login(email: '9876543210', password: pw);
+      expect(byPhone.user.email, 'priya@example.com');
+      await authRepo.logout();
+
+      final byEmail = await authRepo.login(email: 'priya@example.com', password: pw);
+      expect(byEmail.user.email, 'priya@example.com');
+      await authRepo.logout();
 
       await expectLater(
         authRepo.register(

@@ -115,7 +115,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Sign in to continue tracking personal & group expenses.',
+                    'Sign in using your email address or 10-digit phone number.',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: ext.mutedText,
                         ),
@@ -141,12 +141,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ],
                   TextField(
                     controller: _emailCtrl,
-                    keyboardType: TextInputType.emailAddress,
+                    keyboardType: TextInputType.text,
                     textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
-                      labelText: 'Email address',
-                      hintText: 'you@example.com',
-                      prefixIcon: Icon(Icons.mail_outline_rounded),
+                      labelText: 'Email or 10-digit phone number',
+                      hintText: 'you@example.com or 9876543210',
+                      prefixIcon: Icon(Icons.person_outline_rounded),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -194,11 +194,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   OutlinedButton.icon(
                     onPressed: _submitting ? null : _demoLogin,
                     icon: const Icon(Icons.bolt_rounded, size: 18),
-                    label: const Text('Continue with Demo Account'),
+                    label: const Text(
+                      'Try Demo Account',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         'New to Hisaab?',

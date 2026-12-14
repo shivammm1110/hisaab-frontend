@@ -99,10 +99,8 @@ class ApiAuthRepository implements AuthRepository {
   }) async {
     final cleanName = name.trim();
     final cleanEmail = email.trim().toLowerCase();
-    final String? normalizedPhone =
-        (phone != null && phone.trim().isNotEmpty)
-            ? PhoneUtils.normalize(phone, field: 'phone')
-            : null;
+    final rawPhone = (phone ?? '').trim();
+    PhoneUtils.normalizeTenDigit(rawPhone, field: 'phone');
 
     if (cleanName.length < 2 || cleanName.length > 60) {
       throw AppException(
@@ -126,7 +124,7 @@ class ApiAuthRepository implements AuthRepository {
         'name': cleanName,
         'email': cleanEmail,
         'password': password,
-        'phone': ?normalizedPhone,
+        'phone': rawPhone,
       },
     );
 
@@ -199,36 +197,68 @@ class ApiAuthRepository implements AuthRepository {
     required String email,
     required String password,
   }) async {
-    final cleanEmail = email.trim().toLowerCase();
-    if (cleanEmail.isEmpty || password.isEmpty) {
+    final rawIdentifier = email.trim();
+    if (rawIdentifier.isEmpty || password.isEmpty) {
       throw AppException(
         AppErrorCode.validationFailed,
-        'Enter both email and password.',
+        'Enter your email or 10-digit phone number and password.',
       );
     }
 
+    final isEmail = rawIdentifier.contains('@');
+    late final String requestIdentifier;
+    if (isEmail) {
+      requestIdentifier = rawIdentifier.toLowerCase();
+    } else {
+      final normalizedPhone = PhoneUtils.tryNormalizeTenDigit(rawIdentifier) ??
+          PhoneUtils.tryNormalize(rawIdentifier);
+      if (normalizedPhone == null) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'Enter a valid email address or 10-digit phone number.',
+          field: 'email',
+        );
+      }
+      requestIdentifier = normalizedPhone;
+    }
+
     try {
-      await _client.postJson(
-        '/api/auth/sign-in/email',
-        body: {
-          'email': cleanEmail,
-          'password': password,
-        },
-      );
+      if (isEmail) {
+        await _client.postJson(
+          '/api/auth/sign-in/email',
+          body: {
+            'email': requestIdentifier,
+            'password': password,
+          },
+        );
+      } else {
+        await _client.postJson(
+          '/api/auth/sign-in/identifier',
+          body: {
+            'identifier': requestIdentifier,
+            'password': password,
+          },
+        );
+      }
     } on AppException catch (e) {
       final isUnverified = e.code == AppErrorCode.forbidden &&
           (e.details?['betterAuthCode'] == 'EMAIL_NOT_VERIFIED' ||
               e.message.toLowerCase().contains('verify'));
       if (isUnverified) {
-        try {
-          await resendVerificationCode(cleanEmail);
-        } catch (_) {
-          // Ignore 60s resend cooldown so user can still enter existing code.
+        final verifyEmailAddress =
+            (e.details?['unverifiedEmail'] as String?) ??
+                (isEmail ? requestIdentifier : '');
+        if (verifyEmailAddress.isNotEmpty) {
+          try {
+            await resendVerificationCode(verifyEmailAddress);
+          } catch (_) {
+            // Ignore 60s resend cooldown so user can still enter existing code.
+          }
         }
         throw AppException(
           AppErrorCode.forbidden,
           'Please verify your email first.',
-          details: {'unverifiedEmail': cleanEmail},
+          details: {'unverifiedEmail': verifyEmailAddress},
         );
       }
       rethrow;

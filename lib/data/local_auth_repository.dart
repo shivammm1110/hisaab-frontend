@@ -37,10 +37,10 @@ class LocalAuthRepository implements AuthRepository {
   }) async {
     final cleanName = name.trim();
     final cleanEmail = email.trim().toLowerCase();
-    final String? normalizedPhone =
-        (phone != null && phone.trim().isNotEmpty)
-            ? PhoneUtils.normalize(phone, field: 'phone')
-            : null;
+    final normalizedPhone = PhoneUtils.normalizeTenDigit(
+      phone ?? '',
+      field: 'phone',
+    );
     if (cleanName.length < 2) {
       throw AppException(
         AppErrorCode.validationFailed,
@@ -63,10 +63,9 @@ class LocalAuthRepository implements AuthRepository {
         (u) => !u.isDeleted && u.email.toLowerCase() == cleanEmail,
       );
       final existingEmailUser = existingIdx >= 0 ? _db.users[existingIdx] : null;
-      final existingPhone = normalizedPhone != null &&
-          _db.users.any(
-            (u) => !u.isDeleted && u.phone == normalizedPhone,
-          );
+      final existingPhone = _db.users.any(
+        (u) => !u.isDeleted && u.phone == normalizedPhone,
+      );
 
       if (existingEmailUser != null && existingEmailUser.emailVerified && existingPhone) {
         throw AppException(
@@ -82,13 +81,12 @@ class LocalAuthRepository implements AuthRepository {
           field: 'email',
         );
       }
-      if (normalizedPhone != null &&
-          _db.users.any(
-            (u) =>
-                !u.isDeleted &&
-                u.phone == normalizedPhone &&
-                u.email.toLowerCase() != cleanEmail,
-          )) {
+      if (_db.users.any(
+        (u) =>
+            !u.isDeleted &&
+            u.phone == normalizedPhone &&
+            u.email.toLowerCase() != cleanEmail,
+      )) {
         throw AppException(
           AppErrorCode.badRequest,
           'An account with this phone number already exists. Please try another phone number.',
@@ -248,10 +246,33 @@ class LocalAuthRepository implements AuthRepository {
     required String email,
     required String password,
   }) async {
-    final cleanEmail = email.trim().toLowerCase();
+    final rawInput = email.trim();
     final now = DateTime.now().toUtc();
 
-    final rate = _loginFailures[cleanEmail];
+    if (rawInput.isEmpty || password.isEmpty) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Enter your email or 10-digit phone number and password.',
+      );
+    }
+
+    final isEmail = rawInput.contains('@');
+    final String? normalizedPhone = isEmail
+        ? null
+        : (PhoneUtils.tryNormalizeTenDigit(rawInput) ??
+            PhoneUtils.tryNormalize(rawInput));
+    if (!isEmail && normalizedPhone == null) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Enter a valid email address or 10-digit phone number.',
+        field: 'email',
+      );
+    }
+
+    final lookupKey =
+        isEmail ? rawInput.toLowerCase() : normalizedPhone!;
+
+    final rate = _loginFailures[lookupKey];
     if (rate?.lockedUntil != null && now.isBefore(rate!.lockedUntil!)) {
       final waitSec = rate.lockedUntil!.difference(now).inSeconds + 1;
       throw AppException(
@@ -260,21 +281,19 @@ class LocalAuthRepository implements AuthRepository {
       );
     }
 
-    if (cleanEmail.isEmpty || password.isEmpty) {
-      throw AppException(
-        AppErrorCode.validationFailed,
-        'Enter both email and password.',
-      );
-    }
-
     // Ensure demo credentials also work on Login screen seamlessly.
-    if (cleanEmail == 'aarav@hisaab.in') {
+    if (lookupKey == 'aarav@hisaab.in' || lookupKey == '+919876543210') {
       _db.ensureDemoSeeded();
     }
 
     UserProfile? matched;
     for (final u in _db.users) {
-      if (!u.isDeleted && u.email.toLowerCase() == cleanEmail) {
+      if (u.isDeleted) continue;
+      if (isEmail && u.email.toLowerCase() == lookupKey) {
+        matched = u;
+        break;
+      }
+      if (!isEmail && u.phone == normalizedPhone) {
         matched = u;
         break;
       }
@@ -285,24 +304,24 @@ class LocalAuthRepository implements AuthRepository {
 
     if (!valid) {
       final failures = (rate?.failures ?? 0) + 1;
-      _loginFailures[cleanEmail] = (
+      _loginFailures[lookupKey] = (
         failures: failures,
         lockedUntil: failures >= 5 ? now.add(const Duration(seconds: 60)) : null,
       );
       throw AppException(
         AppErrorCode.unauthenticated,
-        'Email or password is incorrect.',
+        'Email, phone number, or password is incorrect.',
       );
     }
 
-    _loginFailures.remove(cleanEmail);
+    _loginFailures.remove(lookupKey);
 
     if (!matched.emailVerified) {
-      final code = await resendVerificationCode(cleanEmail);
+      final code = await resendVerificationCode(matched.email);
       throw AppException(
         AppErrorCode.forbidden,
         'Please verify your email first.',
-        details: {'unverifiedEmail': cleanEmail, 'simulatedOtpCode': code},
+        details: {'unverifiedEmail': matched.email, 'simulatedOtpCode': code},
       );
     }
 

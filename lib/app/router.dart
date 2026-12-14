@@ -37,6 +37,34 @@ import '../ui/screens/secondary/security_settings_screen.dart';
 import '../ui/screens/secondary/settings_hub_screen.dart';
 import '../ui/widgets/hisaab_shell.dart';
 
+CustomTransitionPage<void> _smoothTransitionPage({
+  required LocalKey key,
+  required Widget child,
+}) {
+  return CustomTransitionPage<void>(
+    key: key,
+    transitionDuration: const Duration(milliseconds: 650),
+    reverseTransitionDuration: const Duration(milliseconds: 400),
+    child: child,
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeInOutCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, 0.04),
+            end: Offset.zero,
+          ).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
 class _RouterRefreshNotifier extends ChangeNotifier {
   void trigger() => notifyListeners();
 }
@@ -75,11 +103,17 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/onboarding',
-        builder: (_, _) => const OnboardingScreen(),
+        pageBuilder: (_, state) => _smoothTransitionPage(
+          key: state.pageKey,
+          child: const OnboardingScreen(),
+        ),
       ),
       GoRoute(
         path: '/',
-        builder: (_, _) => const LandingScreen(),
+        pageBuilder: (_, state) => _smoothTransitionPage(
+          key: state.pageKey,
+          child: const LandingScreen(),
+        ),
       ),
       GoRoute(
         path: '/invite/:token',
@@ -121,7 +155,10 @@ final routerProvider = Provider<GoRouter>((ref) {
         routes: [
           GoRoute(
             path: '/dashboard',
-            builder: (_, _) => const DashboardScreen(),
+            pageBuilder: (_, state) => _smoothTransitionPage(
+              key: state.pageKey,
+              child: const DashboardScreen(),
+            ),
           ),
           GoRoute(
             path: '/personal',

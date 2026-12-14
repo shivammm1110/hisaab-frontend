@@ -187,10 +187,20 @@ void main() {
       find.widgetWithText(TextField, 'Full name'),
       'Priya Verma',
     );
+    // Invalid non-10-digit phone displays exact error; valid 10 digits clears it
     await tester.enterText(
-      find.widgetWithText(TextField, 'Phone number'),
+      find.widgetWithText(TextField, 'Phone number (10 digits)'),
+      '98765',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Phone number must be exactly 10 digits.'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Phone number (10 digits)'),
       '9876543210',
     );
+    await tester.pumpAndSettle();
+    expect(find.text('Phone number must be exactly 10 digits.'), findsNothing);
     await tester.enterText(
       find.widgetWithText(TextField, 'Email address'),
       'priya@example.com',
@@ -221,7 +231,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Passwords do not match.'), findsNothing);
 
-    // Go back to landing and enter demo workspace
+    // Go back to landing, verify phone login works on LoginScreen, then enter demo workspace
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Log in'));
+    await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(TextField, 'Email or 10-digit phone number'),
+      findsOneWidget,
+    );
     await tester.tap(find.byIcon(Icons.arrow_back_rounded).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Continue with Demo Data'));
@@ -364,7 +382,7 @@ void main() {
       ),
     );
 
-    // 1. Starts on animated SplashScreen showing brand logo & tagline
+    // 1. Starts on animated SplashScreen showing brand logo & remains visible through 4s (5s total)
     await tester.pump(const Duration(milliseconds: 200));
     expect(
       find.text('Track every rupee. Split fairly, settle calmly.'),
@@ -372,7 +390,11 @@ void main() {
     );
     expect(find.byType(Image), findsOneWidget);
 
-    // 2. Completing splash animation routes to Onboarding page 1
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('Preparing your smart ledger...'), findsOneWidget);
+    expect(find.text('All Your Cashflow in One Clear View'), findsNothing);
+
+    // 2. Completing 5s splash animation transitions smoothly to Onboarding page 1
     await tester.pumpAndSettle();
     expect(find.text('All Your Cashflow in One Clear View'), findsOneWidget);
     expect(find.text('3-Tap Personal Tracking'), findsOneWidget);

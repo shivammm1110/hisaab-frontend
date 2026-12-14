@@ -4,6 +4,37 @@ abstract final class PhoneUtils {
   static final RegExp _allowedCharsRegex = RegExp(r'^[+\d\s().-]+$');
   static final RegExp _e164Regex = RegExp(r'^\+[1-9]\d{6,14}$');
   static final RegExp _digitsOnlyRegex = RegExp(r'^\d+$');
+  static final RegExp _strictTenDigitRegex = RegExp(r'^\d{10}$');
+
+  /// Validates strictly a 10-digit phone number (e.g. "9876543210") and returns `+91<digits>`,
+  /// or null if empty or not exactly 10 digits.
+  static String? tryNormalizeTenDigit(String raw) {
+    final trimmed = raw.trim();
+    if (!_strictTenDigitRegex.hasMatch(trimmed)) {
+      return null;
+    }
+    return '+91$trimmed';
+  }
+
+  /// Strictly requires a mandatory 10-digit phone number for account registration.
+  static String normalizeTenDigit(String raw, {String field = 'phone'}) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Phone number is required. Enter a 10-digit phone number.',
+        field: field,
+      );
+    }
+    if (!_strictTenDigitRegex.hasMatch(trimmed)) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Phone number must be exactly 10 digits.',
+        field: field,
+      );
+    }
+    return '+91$trimmed';
+  }
 
   /// Normalizes Indian & international phone numbers into canonical E.164
   /// (e.g. "98765 43210" -> "+919876543210"). Returns null if invalid.
