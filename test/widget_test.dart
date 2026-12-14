@@ -1,0 +1,806 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:hisaab/app/app.dart';
+import 'package:hisaab/app/theme.dart';
+import 'package:hisaab/data/local_auth_repository.dart';
+import 'package:hisaab/data/local_database.dart';
+import 'package:hisaab/data/local_group_repository.dart';
+import 'package:hisaab/data/local_notification_repository.dart';
+import 'package:hisaab/data/local_personal_repository.dart';
+import 'package:hisaab/data/repositories.dart';
+import 'package:hisaab/domain/models.dart';
+import 'package:hisaab/domain/split_calculator.dart';
+import 'package:hisaab/state/providers.dart';
+
+void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  testWidgets('Mobile 360px: theme, demo login, tabs, quick add & group balances',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Verify exact brand theme tokens
+    final theme = Theme.of(tester.element(find.byType(Scaffold).first));
+    expect(theme.colorScheme.primary, HisaabColors.primary);
+    expect(theme.colorScheme.secondary, HisaabColors.secondary);
+    expect(theme.scaffoldBackgroundColor, HisaabColors.background);
+    expect(theme.colorScheme.onSurface, HisaabColors.textPrimary);
+
+    // Enter Demo Account
+    await tester.tap(find.text('Continue with Demo Data'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello, Aarav'), findsOneWidget);
+
+    // Navigate to Personal
+    await tester.tap(find.text('Personal'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add entry'), findsOneWidget);
+
+    // Navigate to Groups -> open Goa Beach Trip -> Balances tab
+    await tester.tap(find.text('Groups'));
+    await tester.pumpAndSettle();
+    expect(find.text('Goa Beach Trip'), findsOneWidget);
+
+    await tester.tap(find.text('Goa Beach Trip'));
+    await tester.pumpAndSettle();
+    expect(find.text('Anjuna Beach Villa'), findsOneWidget);
+
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+    expect(find.text('Suggested settlement plan'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Members'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Members'));
+    await tester.pumpAndSettle();
+    expect(find.text('Active members (4)'), findsOneWidget);
+
+    // Back to groups list -> Reports tab
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded).first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Reports').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Personal analytics'), findsOneWidget);
+
+    // Quick Add sheet
+    await tester.tap(find.byKey(const Key('quick_add_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Quick add'), findsOneWidget);
+    expect(find.text('Add personal entry'), findsOneWidget);
+    expect(find.text('Add group expense'), findsOneWidget);
+    expect(find.text('Add borrowed / lent entry'), findsNothing);
+  });
+
+  testWidgets('Desktop 1280px: sidebar navigation, reports & settings',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Continue with Demo Data'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello, Aarav'), findsOneWidget);
+
+    // Navigate to Reports via desktop sidebar
+    await tester.tap(find.text('Reports').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Personal analytics'), findsOneWidget);
+
+    // Navigate to Notifications via desktop sidebar
+    await tester.tap(find.text('Notifications').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Mark all read'), findsOneWidget);
+
+    // Navigate to Settings via desktop sidebar
+    await tester.tap(find.text('Settings').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Data & Privacy'), findsOneWidget);
+    expect(find.text('Log out'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Sign-up confirm password validation, removed Add by name, and immediate API sync per tab',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+    final spyAuth = _SpyAuthRepository(LocalAuthRepository(db));
+    final spyPersonal = _SpyPersonalRepository(LocalPersonalRepository(db));
+    final spyGroup = _SpyGroupRepository(LocalGroupRepository(db));
+    final spyNotifications =
+        _SpyNotificationRepository(LocalNotificationRepository(db));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          authRepoProvider.overrideWithValue(spyAuth),
+          personalRepoProvider.overrideWithValue(spyPersonal),
+          groupRepoProvider.overrideWithValue(spyGroup),
+          notificationRepoProvider.overrideWithValue(spyNotifications),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Confirm password field & mismatch error on Sign Up
+    await tester.tap(find.text('Create free account'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextField, 'Confirm password'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Full name'),
+      'Priya Verma',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Phone number'),
+      '9876543210',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Email address'),
+      'priya@example.com',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Password (min 10 characters)'),
+      'StrongPass#2026',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Confirm password'),
+      'MismatchPass#2026',
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Passwords do not match.'), findsOneWidget);
+
+    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Create account'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
+    await tester.pumpAndSettle();
+    expect(find.text('Create your account'), findsOneWidget);
+
+    // Matching confirm password clears mismatch error
+    await tester.ensureVisible(find.widgetWithText(TextField, 'Confirm password'));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Confirm password'),
+      'StrongPass#2026',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Passwords do not match.'), findsNothing);
+
+    // Go back to landing and enter demo workspace
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue with Demo Data'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello, Aarav'), findsOneWidget);
+
+    // Clear initial mount counts before verifying explicit tab clicks
+    spyAuth.refreshCalls = 0;
+    spyPersonal.refreshCalls = 0;
+    spyGroup.refreshCalls = 0;
+    spyGroup.refreshGroupIds.clear();
+    spyNotifications.refreshCalls = 0;
+
+    // 2. Click Personal, Groups, Reports, Notifications, Settings & Home tabs
+    await tester.tap(find.text('Personal'));
+    await tester.pumpAndSettle();
+    expect(spyPersonal.refreshCalls, 1);
+
+    await tester.tap(find.text('Groups'));
+    await tester.pumpAndSettle();
+    expect(spyGroup.refreshCalls, 1);
+
+    // Verify "Add people by name" is removed from Create Group
+    await tester.tap(find.text('New group'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find friends by phone number'), findsOneWidget);
+    expect(find.text('Add people by name (optional)'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Friend name (e.g. Priya)'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded).first);
+    await tester.pumpAndSettle();
+
+    // Verify Group section tabs trigger refreshGroup and "Add by name" is absent in Members
+    await tester.tap(find.text('Flat 402 · Indiranagar'));
+    await tester.pumpAndSettle();
+    expect(spyGroup.refreshGroupIds, isNotEmpty);
+
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+    expect(spyGroup.refreshGroupIds.length, greaterThanOrEqualTo(2));
+
+    // Open Request / Settle from Balances, submit pending request, and verify zero RenderFlex overflow
+    await tester.tap(find.text('Request / Settle').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Request / record settlement'), findsOneWidget);
+    expect(find.text('Send settlement request'), findsOneWidget);
+    await tester.ensureVisible(find.text('Send settlement request'));
+    await tester.tap(find.text('Send settlement request'));
+    await tester.pumpAndSettle();
+    expect(find.text('Suggested settlement plan'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Members'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Members'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add by phone'), findsOneWidget);
+    expect(find.text('Add by name'), findsNothing);
+
+    // Back to Groups -> Reports -> Notifications -> Settings -> Home
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded).first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Reports').first);
+    await tester.pumpAndSettle();
+    expect(spyPersonal.refreshCalls, 2);
+
+    await tester.tap(find.byTooltip('Notifications'));
+    await tester.pumpAndSettle();
+    expect(spyNotifications.refreshCalls, 1);
+
+    await tester.tap(find.byTooltip('Profile & Settings'));
+    await tester.pumpAndSettle();
+    expect(spyAuth.refreshCalls, 1);
+
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    expect(spyAuth.refreshCalls, 2);
+    expect(spyPersonal.refreshCalls, 3);
+    expect(spyGroup.refreshCalls, greaterThanOrEqualTo(3));
+    expect(spyNotifications.refreshCalls, 2);
+
+    // 3. Categories: error handling in modal sheet & toggle archive without crashing
+    await tester.tap(find.text('Personal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Categories'));
+    await tester.pumpAndSettle();
+
+    // Open New category and trigger validation error + arbitrary failure
+    await tester.tap(find.text('New category'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Create category'));
+    await tester.tap(find.text('Create category'));
+    await tester.pumpAndSettle();
+    expect(find.text('Category name must be 1–32 characters.'), findsOneWidget);
+
+    spyPersonal.nextCategoryError = Exception('Duplicate category on server');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Category name'),
+      'Pet Care',
+    );
+    await tester.ensureVisible(find.text('Create category'));
+    await tester.tap(find.text('Create category'));
+    await tester.pumpAndSettle();
+    expect(find.text('Duplicate category on server'), findsOneWidget);
+
+    // Now create valid category and close sheet without disposal crash
+    spyPersonal.nextCategoryError = null;
+    await tester.ensureVisible(find.text('Create category'));
+    await tester.tap(find.text('Create category'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pet Care'), findsOneWidget);
+
+    // Archive error should display cleanly instead of crashing
+    spyPersonal.nextArchiveError = Exception('Could not update archive status');
+    await tester.tap(find.byTooltip('Archive').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Could not update archive status'), findsOneWidget);
+  });
+}
+
+class _SpyAuthRepository implements AuthRepository {
+  _SpyAuthRepository(this._inner);
+  final AuthRepository _inner;
+  int refreshCalls = 0;
+
+  @override
+  UserProfile? get currentUser => _inner.currentUser;
+  @override
+  String? get pendingInviteToken => _inner.pendingInviteToken;
+  @override
+  void setPendingInviteToken(String? token) => _inner.setPendingInviteToken(token);
+  @override
+  Future<AuthResult> register({
+    required String name,
+    required String email,
+    required String password,
+    String? phone,
+  }) =>
+      _inner.register(name: name, email: email, password: password, phone: phone);
+  @override
+  Future<AuthResult> verifyEmail({required String email, required String code}) =>
+      _inner.verifyEmail(email: email, code: code);
+  @override
+  Future<String?> resendVerificationCode(String email) =>
+      _inner.resendVerificationCode(email);
+  @override
+  Future<AuthResult> login({required String email, required String password}) =>
+      _inner.login(email: email, password: password);
+  @override
+  Future<UserProfile> loginDemoAccount() => _inner.loginDemoAccount();
+  @override
+  Future<String?> requestPasswordReset(String email) =>
+      _inner.requestPasswordReset(email);
+  @override
+  Future<void> resetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) =>
+      _inner.resetPassword(email: email, code: code, newPassword: newPassword);
+  @override
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) =>
+      _inner.changePassword(
+        currentPassword: currentPassword,
+        newPassword: newPassword,
+      );
+  @override
+  Future<UserProfile> updateProfile({required String name, String? phone}) =>
+      _inner.updateProfile(name: name, phone: phone);
+  @override
+  Future<UserProfile> updatePreferences({
+    AppThemePreference? theme,
+    String? timezone,
+  }) =>
+      _inner.updatePreferences(theme: theme, timezone: timezone);
+  @override
+  List<AuthSessionInfo> listSessions() => _inner.listSessions();
+  @override
+  Future<void> refresh() {
+    refreshCalls++;
+    return _inner.refresh();
+  }
+  @override
+  Future<void> revokeOtherSessions() => _inner.revokeOtherSessions();
+  @override
+  Future<void> logout() => _inner.logout();
+  @override
+  Future<void> deleteAccount({required String password}) =>
+      _inner.deleteAccount(password: password);
+}
+
+class _SpyPersonalRepository implements PersonalRepository {
+  _SpyPersonalRepository(this._inner);
+  final PersonalRepository _inner;
+  int refreshCalls = 0;
+  Object? nextCategoryError;
+  Object? nextArchiveError;
+
+  @override
+  List<Category> listCategories({
+    TransactionKind? kind,
+    bool includeArchived = false,
+  }) =>
+      _inner.listCategories(kind: kind, includeArchived: includeArchived);
+  @override
+  Future<Category> createCategory({
+    required TransactionKind kind,
+    required String name,
+    required String iconKey,
+    required int colorValue,
+  }) async {
+    final err = nextCategoryError;
+    if (err != null) {
+      nextCategoryError = null;
+      throw err;
+    }
+    return _inner.createCategory(
+      kind: kind,
+      name: name,
+      iconKey: iconKey,
+      colorValue: colorValue,
+    );
+  }
+  @override
+  Future<Category> updateCategory({
+    required String categoryId,
+    required String name,
+    required String iconKey,
+    required int colorValue,
+  }) =>
+      _inner.updateCategory(
+        categoryId: categoryId,
+        name: name,
+        iconKey: iconKey,
+        colorValue: colorValue,
+      );
+  @override
+  Future<Category> toggleArchiveCategory(String categoryId, {required bool archive}) async {
+    final err = nextArchiveError;
+    if (err != null) {
+      nextArchiveError = null;
+      throw err;
+    }
+    return _inner.toggleArchiveCategory(categoryId, archive: archive);
+  }
+  @override
+  List<PersonalTransaction> listTransactions({
+    String? monthKey,
+    String? search,
+    TransactionKind? kind,
+    String? categoryId,
+    String? startYmd,
+    String? endYmd,
+  }) =>
+      _inner.listTransactions(
+        monthKey: monthKey,
+        search: search,
+        kind: kind,
+        categoryId: categoryId,
+        startYmd: startYmd,
+        endYmd: endYmd,
+      );
+  @override
+  PersonalTransaction? getTransaction(String id) => _inner.getTransaction(id);
+  @override
+  PersonalMonthSummary getMonthSummary(String monthKey) =>
+      _inner.getMonthSummary(monthKey);
+  @override
+  Future<PersonalTransaction> createTransaction({
+    required TransactionKind kind,
+    required int amountPaise,
+    required String categoryId,
+    required String txnDate,
+    required String note,
+    required String idempotencyKey,
+  }) =>
+      _inner.createTransaction(
+        kind: kind,
+        amountPaise: amountPaise,
+        categoryId: categoryId,
+        txnDate: txnDate,
+        note: note,
+        idempotencyKey: idempotencyKey,
+      );
+  @override
+  Future<PersonalTransaction> updateTransaction({
+    required String id,
+    required TransactionKind kind,
+    required int amountPaise,
+    required String categoryId,
+    required String txnDate,
+    required String note,
+  }) =>
+      _inner.updateTransaction(
+        id: id,
+        kind: kind,
+        amountPaise: amountPaise,
+        categoryId: categoryId,
+        txnDate: txnDate,
+        note: note,
+      );
+  @override
+  Future<void> softDeleteTransaction(String id) =>
+      _inner.softDeleteTransaction(id);
+  @override
+  Future<void> restoreTransaction(String id) => _inner.restoreTransaction(id);
+  @override
+  Future<void> refresh() {
+    refreshCalls++;
+    return _inner.refresh();
+  }
+}
+
+class _SpyGroupRepository implements GroupRepository {
+  _SpyGroupRepository(this._inner);
+  final GroupRepository _inner;
+  int refreshCalls = 0;
+  final List<String> refreshGroupIds = [];
+
+  @override
+  List<GroupListItem> listGroups({GroupStatus? status, String? search}) =>
+      _inner.listGroups(status: status, search: search);
+  @override
+  GroupDetailData getGroupDetail(String groupId) =>
+      _inner.getGroupDetail(groupId);
+  @override
+  Expense getExpenseDetail(String groupId, String expenseId) =>
+      _inner.getExpenseDetail(groupId, expenseId);
+  @override
+  Future<Group> createGroup({
+    required String name,
+    required GroupType type,
+    required String emoji,
+    String description = '',
+    String? startsOn,
+    String? endsOn,
+    List<String> memberUserIds = const [],
+    List<String> placeholderMemberNames = const [],
+  }) =>
+      _inner.createGroup(
+        name: name,
+        type: type,
+        emoji: emoji,
+        description: description,
+        startsOn: startsOn,
+        endsOn: endsOn,
+        memberUserIds: memberUserIds,
+        placeholderMemberNames: placeholderMemberNames,
+      );
+  @override
+  Future<FoundUserSummary?> searchUserByPhone(String rawPhone) =>
+      _inner.searchUserByPhone(rawPhone);
+  @override
+  Future<GroupMember> addRegisteredMember({
+    required String groupId,
+    required String userId,
+  }) =>
+      _inner.addRegisteredMember(groupId: groupId, userId: userId);
+  @override
+  Future<Group> updateGroup({
+    required String groupId,
+    required String name,
+    required GroupType type,
+    required String emoji,
+    String description = '',
+    String? startsOn,
+    String? endsOn,
+  }) =>
+      _inner.updateGroup(
+        groupId: groupId,
+        name: name,
+        type: type,
+        emoji: emoji,
+        description: description,
+        startsOn: startsOn,
+        endsOn: endsOn,
+      );
+  @override
+  Future<Group> setArchived(String groupId, {required bool archived}) =>
+      _inner.setArchived(groupId, archived: archived);
+  @override
+  Future<void> deleteGroup(String groupId) => _inner.deleteGroup(groupId);
+  @override
+  Future<GroupMember> addPlaceholderMember({
+    required String groupId,
+    required String name,
+  }) =>
+      _inner.addPlaceholderMember(groupId: groupId, name: name);
+  @override
+  Future<GroupMember> changeMemberRole({
+    required String groupId,
+    required String memberId,
+    required MemberRole newRole,
+  }) =>
+      _inner.changeMemberRole(
+        groupId: groupId,
+        memberId: memberId,
+        newRole: newRole,
+      );
+  @override
+  Future<void> removeMember({
+    required String groupId,
+    required String memberId,
+  }) =>
+      _inner.removeMember(groupId: groupId, memberId: memberId);
+  @override
+  Future<void> leaveGroup(String groupId) => _inner.leaveGroup(groupId);
+  @override
+  Future<void> transferOwnership({
+    required String groupId,
+    required String toMemberId,
+  }) =>
+      _inner.transferOwnership(groupId: groupId, toMemberId: toMemberId);
+  @override
+  Future<CreatedInviteResult> createInvite({
+    required String groupId,
+    required int expiryDays,
+    bool singleUse = false,
+    String? claimMemberId,
+  }) =>
+      _inner.createInvite(
+        groupId: groupId,
+        expiryDays: expiryDays,
+        singleUse: singleUse,
+        claimMemberId: claimMemberId,
+      );
+  @override
+  Future<void> revokeInvite({
+    required String groupId,
+    required String inviteId,
+  }) =>
+      _inner.revokeInvite(groupId: groupId, inviteId: inviteId);
+  @override
+  InvitePreview previewInvite(String rawToken) => _inner.previewInvite(rawToken);
+  @override
+  Future<InvitePreview> fetchInvitePreview(String rawToken) =>
+      _inner.fetchInvitePreview(rawToken);
+  @override
+  Future<String> acceptInvite({
+    required String rawToken,
+    String? claimMemberId,
+  }) =>
+      _inner.acceptInvite(rawToken: rawToken, claimMemberId: claimMemberId);
+  @override
+  Future<void> refresh() {
+    refreshCalls++;
+    return _inner.refresh();
+  }
+  @override
+  Future<void> refreshGroup(String groupId) {
+    refreshGroupIds.add(groupId);
+    return _inner.refreshGroup(groupId);
+  }
+  @override
+  Future<Expense> createExpense({
+    required String groupId,
+    required String title,
+    required int totalPaise,
+    required SplitType splitType,
+    required String categoryId,
+    required String expenseDate,
+    String note = '',
+    required List<ExpensePayer> payers,
+    required List<SplitParticipantInput> splitInputs,
+    required String idempotencyKey,
+  }) =>
+      _inner.createExpense(
+        groupId: groupId,
+        title: title,
+        totalPaise: totalPaise,
+        splitType: splitType,
+        categoryId: categoryId,
+        expenseDate: expenseDate,
+        note: note,
+        payers: payers,
+        splitInputs: splitInputs,
+        idempotencyKey: idempotencyKey,
+      );
+  @override
+  Future<Expense> updateExpense({
+    required String groupId,
+    required String expenseId,
+    required int expectedVersion,
+    required String title,
+    required int totalPaise,
+    required SplitType splitType,
+    required String categoryId,
+    required String expenseDate,
+    String note = '',
+    required List<ExpensePayer> payers,
+    required List<SplitParticipantInput> splitInputs,
+  }) =>
+      _inner.updateExpense(
+        groupId: groupId,
+        expenseId: expenseId,
+        expectedVersion: expectedVersion,
+        title: title,
+        totalPaise: totalPaise,
+        splitType: splitType,
+        categoryId: categoryId,
+        expenseDate: expenseDate,
+        note: note,
+        payers: payers,
+        splitInputs: splitInputs,
+      );
+  @override
+  Future<void> softDeleteExpense({
+    required String groupId,
+    required String expenseId,
+  }) =>
+      _inner.softDeleteExpense(groupId: groupId, expenseId: expenseId);
+  @override
+  Future<void> restoreExpense({
+    required String groupId,
+    required String expenseId,
+  }) =>
+      _inner.restoreExpense(groupId: groupId, expenseId: expenseId);
+  @override
+  Future<Settlement> recordSettlement({
+    required String groupId,
+    required String fromMemberId,
+    required String toMemberId,
+    required int amountPaise,
+    required String settledOn,
+    String note = '',
+    required String idempotencyKey,
+  }) =>
+      _inner.recordSettlement(
+        groupId: groupId,
+        fromMemberId: fromMemberId,
+        toMemberId: toMemberId,
+        amountPaise: amountPaise,
+        settledOn: settledOn,
+        note: note,
+        idempotencyKey: idempotencyKey,
+      );
+  @override
+  Future<Settlement> confirmSettlement({
+    required String groupId,
+    required String settlementId,
+  }) =>
+      _inner.confirmSettlement(
+        groupId: groupId,
+        settlementId: settlementId,
+      );
+  @override
+  Future<Settlement> rejectSettlement({
+    required String groupId,
+    required String settlementId,
+    String? note,
+  }) =>
+      _inner.rejectSettlement(
+        groupId: groupId,
+        settlementId: settlementId,
+        note: note,
+      );
+  @override
+  Future<void> deleteSettlement({
+    required String groupId,
+    required String settlementId,
+  }) =>
+      _inner.deleteSettlement(groupId: groupId, settlementId: settlementId);
+  @override
+  Future<void> sendPaymentReminder({
+    required String groupId,
+    required String debtorMemberId,
+    required int amountPaise,
+  }) =>
+      _inner.sendPaymentReminder(
+        groupId: groupId,
+        debtorMemberId: debtorMemberId,
+        amountPaise: amountPaise,
+      );
+}
+
+class _SpyNotificationRepository implements NotificationRepository {
+  _SpyNotificationRepository(this._inner);
+  final NotificationRepository _inner;
+  int refreshCalls = 0;
+
+  @override
+  List<NotificationItem> listNotifications() => _inner.listNotifications();
+  @override
+  int unreadCount() => _inner.unreadCount();
+  @override
+  Future<void> markRead(String notificationId) =>
+      _inner.markRead(notificationId);
+  @override
+  Future<void> markAllRead() => _inner.markAllRead();
+  @override
+  Future<void> refresh() {
+    refreshCalls++;
+    return _inner.refresh();
+  }
+}
