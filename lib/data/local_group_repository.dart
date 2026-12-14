@@ -1,0 +1,1928 @@
+import 'dart:math';
+
+import '../domain/balance_calculator.dart';
+import '../domain/dates.dart';
+import '../domain/errors.dart';
+import '../domain/models.dart';
+import '../domain/money.dart';
+import '../domain/password_policy.dart';
+import '../domain/phone.dart';
+import '../domain/settlement_planner.dart';
+import '../domain/split_calculator.dart';
+import 'local_database.dart';
+import 'repositories.dart';
+
+class LocalGroupRepository implements GroupRepository {
+  LocalGroupRepository(this._db);
+
+  final LocalHisaabDatabase _db;
+  static final _rng = Random.secure();
+
+  @override
+  List<GroupListItem> listGroups({GroupStatus? status, String? search}) {
+    final actor = _db.requireUser();
+    final q = search?.trim().toLowerCase() ?? '';
+    final items = <GroupListItem>[];
+
+    for (final g in _db.groups) {
+      if (g.isDeleted) continue;
+      if (status != null && g.status != status) continue;
+      if (q.isNotEmpty && !g.name.toLowerCase().contains(q)) continue;
+
+      GroupMember? caller;
+      final groupMembers = <GroupMember>[];
+      for (final m in _db.groupMembers) {
+        if (m.groupId == g.id) {
+          groupMembers.add(m);
+          if (m.userId == actor.id && m.status == MemberStatus.active) {
+            caller = m;
+          }
+        }
+      }
+      if (caller == null) continue;
+
+      final liveExpenses = _db.expenses
+          .where((e) => e.groupId == g.id && !e.isDeleted)
+          .toList();
+      final liveSettlements = _db.settlements
+          .where((s) => s.groupId == g.id && !s.isDeleted)
+          .toList();
+
+      final balances = BalanceCalculator.compute(
+        members: groupMembers,
+        expenses: liveExpenses,
+        settlements: liveSettlements,
+      );
+      final callerBalance = balances.byMemberId(caller.id);
+
+      items.add(
+        GroupListItem(
+          group: g,
+          callerMember: caller,
+          members: SplitCalculator.orderMembers(
+            groupMembers.where((m) => m.isActive),
+          ),
+          totalSpentPaise: balances.groupTotalPaise,
+          callerNetPaise: callerBalance?.netPaise ?? 0,
+        ),
+      );
+    }
+
+    items.sort((a, b) => b.group.updatedAt.compareTo(a.group.updatedAt));
+    return items;
+  }
+
+  @override
+  GroupDetailData getGroupDetail(String groupId) {
+    final access = _db.requireActiveGroupMember(groupId);
+    final allMembers = SplitCalculator.orderMembers(
+      _db.groupMembers.where((m) => m.groupId == groupId),
+    );
+    final liveExpenses = _db.expenses
+        .where((e) => e.groupId == groupId && !e.isDeleted)
+        .toList()
+      ..sort((a, b) {
+        final d = b.expenseDate.compareTo(a.expenseDate);
+        if (d != 0) return d;
+        return b.createdAt.compareTo(a.createdAt);
+      });
+    final liveSettlements = _db.settlements
+        .where((s) => s.groupId == groupId && !s.isDeleted)
+        .toList()
+      ..sort((a, b) {
+        final d = b.settledOn.compareTo(a.settledOn);
+        if (d != 0) return d;
+        return b.createdAt.compareTo(a.createdAt);
+      });
+
+    final balances = BalanceCalculator.compute(
+      members: allMembers,
+      expenses: liveExpenses,
+      settlements: liveSettlements,
+    );
+    final plan = SettlementPlanner.buildPlan(balances.members);
+
+    final invites = _db.groupInvites
+        .where((i) => i.groupId == groupId && !i.isRevoked)
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    final activities = _db.groupActivities
+        .where((a) => a.groupId == groupId)
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    return GroupDetailData(
+      group: access.group,
+      callerMember: access.member,
+      members: allMembers,
+      expenses: liveExpenses,
+      settlements: liveSettlements,
+      balances: balances,
+      settlementPlan: plan,
+      invites: invites,
+      activities: activities,
+    );
+  }
+
+  @override
+  Expense getExpenseDetail(String groupId, String expenseId) {
+    _db.requireActiveGroupMember(groupId);
+    for (final e in _db.expenses) {
+      if (e.id == expenseId && e.groupId == groupId && !e.isDeleted) {
+        return e;
+      }
+    }
+    throw AppException(AppErrorCode.notFound, 'Expense not found.');
+  }
+
+  @override
+  Future<Group> createGroup({
+    required String name,
+    required GroupType type,
+    required String emoji,
+    String description = '',
+    String? startsOn,
+    String? endsOn,
+    List<String> memberUserIds = const [],
+    List<String> placeholderMemberNames = const [],
+  }) async {
+    final actor = _db.requireUser();
+    final cleanName = name.trim();
+    if (cleanName.isEmpty || cleanName.length > 60) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Group name must be 1–60 characters.',
+        field: 'name',
+      );
+    }
+    if (startsOn != null && startsOn.isNotEmpty) {
+      CalendarDate.validate(startsOn, field: 'startsOn');
+    }
+    if (endsOn != null && endsOn.isNotEmpty) {
+      CalendarDate.validate(endsOn, field: 'endsOn');
+      if (startsOn != null &&
+          startsOn.isNotEmpty &&
+          endsOn.compareTo(startsOn) < 0) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'End date cannot be before start date.',
+          field: 'endsOn',
+        );
+      }
+    }
+
+    return _db.runTransaction(() {
+      final now = DateTime.now().toUtc();
+      final groupId = _db.newId('grp');
+      final group = Group(
+        id: groupId,
+        name: cleanName,
+        type: type,
+        emoji: emoji.trim().isEmpty ? type.defaultEmoji : emoji.trim(),
+        description: description.trim(),
+        status: GroupStatus.active,
+        startsOn: (startsOn == null || startsOn.isEmpty) ? null : startsOn,
+        endsOn: (endsOn == null || endsOn.isEmpty) ? null : endsOn,
+        createdById: actor.id,
+        createdAt: now,
+        updatedAt: now,
+      );
+      _db.groups.add(group);
+
+      final ownerMember = GroupMember(
+        id: _db.newId('gm'),
+        groupId: groupId,
+        userId: actor.id,
+        displayNameSnapshot: actor.name,
+        role: MemberRole.owner,
+        status: MemberStatus.active,
+        joinedAt: now,
+      );
+      _db.groupMembers.add(ownerMember);
+
+      var offsetMs = 1;
+      final addedUserIds = <String>{actor.id};
+      for (final uid in memberUserIds) {
+        if (!addedUserIds.add(uid)) continue;
+        final userMatch = _db.users.cast<UserProfile?>().firstWhere(
+              (u) => u != null && u.id == uid && !u.isDeleted,
+              orElse: () => null,
+            );
+        if (userMatch == null) {
+          throw AppException(
+            AppErrorCode.validationFailed,
+            'Selected user not found.',
+            field: 'memberUserIds',
+          );
+        }
+        _db.groupMembers.add(
+          GroupMember(
+            id: _db.newId('gm'),
+            groupId: groupId,
+            userId: userMatch.id,
+            displayNameSnapshot: userMatch.name,
+            role: MemberRole.member,
+            status: MemberStatus.active,
+            joinedAt: now.add(Duration(milliseconds: offsetMs++)),
+            addedByUserId: actor.id,
+          ),
+        );
+      }
+
+      for (final rawName in placeholderMemberNames) {
+        final memberName = rawName.trim();
+        if (memberName.isEmpty) continue;
+        _db.groupMembers.add(
+          GroupMember(
+            id: _db.newId('gm'),
+            groupId: groupId,
+            userId: null,
+            placeholderName: memberName,
+            displayNameSnapshot: memberName,
+            role: MemberRole.member,
+            status: MemberStatus.active,
+            joinedAt: now.add(Duration(milliseconds: offsetMs++)),
+            addedByUserId: actor.id,
+          ),
+        );
+      }
+
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: ownerMember.id,
+        action: GroupActivityAction.groupCreated,
+        entityType: 'group',
+        entityId: groupId,
+        summary: '${actor.name} created $cleanName',
+        now: now,
+      );
+      return group;
+    });
+  }
+
+  @override
+  Future<Group> updateGroup({
+    required String groupId,
+    required String name,
+    required GroupType type,
+    required String emoji,
+    String description = '',
+    String? startsOn,
+    String? endsOn,
+  }) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    _requireAdminOrOwner(access.member);
+
+    final cleanName = name.trim();
+    if (cleanName.isEmpty || cleanName.length > 60) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Group name must be 1–60 characters.',
+        field: 'name',
+      );
+    }
+    if (startsOn != null && startsOn.isNotEmpty) {
+      CalendarDate.validate(startsOn, field: 'startsOn');
+    }
+    if (endsOn != null && endsOn.isNotEmpty) {
+      CalendarDate.validate(endsOn, field: 'endsOn');
+      if (startsOn != null &&
+          startsOn.isNotEmpty &&
+          endsOn.compareTo(startsOn) < 0) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'End date cannot be before start date.',
+          field: 'endsOn',
+        );
+      }
+    }
+
+    return _db.runTransaction(() {
+      final now = DateTime.now().toUtc();
+      final idx = _db.groups.indexWhere((g) => g.id == groupId);
+      final updated = access.group.copyWith(
+        name: cleanName,
+        type: type,
+        emoji: emoji.trim().isEmpty ? type.defaultEmoji : emoji.trim(),
+        description: description.trim(),
+        startsOn: (startsOn == null || startsOn.isEmpty) ? null : startsOn,
+        clearStartsOn: startsOn == null || startsOn.isEmpty,
+        endsOn: (endsOn == null || endsOn.isEmpty) ? null : endsOn,
+        clearEndsOn: endsOn == null || endsOn.isEmpty,
+        updatedAt: now,
+      );
+      _db.groups[idx] = updated;
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.groupUpdated,
+        entityType: 'group',
+        entityId: groupId,
+        summary: '${access.member.displayName} updated group details',
+        now: now,
+      );
+      return updated;
+    });
+  }
+
+  @override
+  Future<Group> setArchived(String groupId, {required bool archived}) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    _requireAdminOrOwner(access.member);
+
+    return _db.runTransaction(() {
+      final now = DateTime.now().toUtc();
+      final idx = _db.groups.indexWhere((g) => g.id == groupId);
+      final updated = access.group.copyWith(
+        status: archived ? GroupStatus.archived : GroupStatus.active,
+        updatedAt: now,
+      );
+      _db.groups[idx] = updated;
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: archived
+            ? GroupActivityAction.groupArchived
+            : GroupActivityAction.groupUnarchived,
+        entityType: 'group',
+        entityId: groupId,
+        summary: archived
+            ? '${access.member.displayName} archived the group'
+            : '${access.member.displayName} unarchived the group',
+        now: now,
+      );
+      return updated;
+    });
+  }
+
+  @override
+  Future<void> deleteGroup(String groupId) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    if (access.member.role != MemberRole.owner) {
+      throw AppException(
+        AppErrorCode.forbidden,
+        'Only the group owner can delete this group.',
+      );
+    }
+
+    await _db.runTransaction(() {
+      final now = DateTime.now().toUtc();
+      final idx = _db.groups.indexWhere((g) => g.id == groupId);
+      _db.groups[idx] = access.group.copyWith(deletedAt: now, updatedAt: now);
+    });
+  }
+
+  @override
+  Future<FoundUserSummary?> searchUserByPhone(String rawPhone) async {
+    final actor = _db.requireUser();
+    final normalized = PhoneUtils.normalize(rawPhone, field: 'phone');
+    for (final u in _db.users) {
+      if (!u.isDeleted && u.phone == normalized) {
+        return FoundUserSummary(
+          id: u.id,
+          name: u.name,
+          isSelf: u.id == actor.id,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<GroupMember> addRegisteredMember({
+    required String groupId,
+    required String userId,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    _requireAdminOrOwner(access.member);
+
+    final targetUser = _db.users.cast<UserProfile?>().firstWhere(
+          (u) => u != null && u.id == userId && !u.isDeleted,
+          orElse: () => null,
+        );
+    if (targetUser == null) {
+      throw AppException(AppErrorCode.notFound, 'User not found.');
+    }
+
+    return _db.runTransaction(() {
+      final existingIdx = _db.groupMembers.indexWhere(
+        (m) => m.groupId == groupId && m.userId == targetUser.id,
+      );
+      if (existingIdx >= 0 && _db.groupMembers[existingIdx].isActive) {
+        throw AppException(
+          AppErrorCode.badRequest,
+          '${targetUser.name} is already an active member of this group.',
+        );
+      }
+
+      final activeCount = _db.groupMembers
+          .where((m) => m.groupId == groupId && m.isActive)
+          .length;
+      if (activeCount >= 50) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'Groups support up to 50 active members.',
+        );
+      }
+
+      final now = DateTime.now().toUtc();
+      late GroupMember added;
+      if (existingIdx >= 0) {
+        added = _db.groupMembers[existingIdx].copyWith(
+          displayNameSnapshot: targetUser.name,
+          status: MemberStatus.active,
+          role: MemberRole.member,
+          clearLeftAt: true,
+        );
+        _db.groupMembers[existingIdx] = added;
+      } else {
+        added = GroupMember(
+          id: _db.newId('gm'),
+          groupId: groupId,
+          userId: targetUser.id,
+          displayNameSnapshot: targetUser.name,
+          role: MemberRole.member,
+          status: MemberStatus.active,
+          joinedAt: now,
+          addedByUserId: access.member.userId,
+        );
+        _db.groupMembers.add(added);
+      }
+
+      _touchGroup(groupId, now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.memberAdded,
+        entityType: 'member',
+        entityId: added.id,
+        summary: '${access.member.displayName} added ${targetUser.name}',
+        now: now,
+      );
+      return added;
+    });
+  }
+
+  @override
+  Future<GroupMember> addPlaceholderMember({
+    required String groupId,
+    required String name,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    _requireAdminOrOwner(access.member);
+    final cleanName = name.trim();
+    if (cleanName.isEmpty || cleanName.length > 50) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Member name must be 1–50 characters.',
+        field: 'name',
+      );
+    }
+
+    return _db.runTransaction(() {
+      final activeCount = _db.groupMembers
+          .where((m) => m.groupId == groupId && m.isActive)
+          .length;
+      if (activeCount >= 50) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'Groups support up to 50 active members.',
+        );
+      }
+
+      final now = DateTime.now().toUtc();
+      final member = GroupMember(
+        id: _db.newId('gm'),
+        groupId: groupId,
+        userId: null,
+        placeholderName: cleanName,
+        displayNameSnapshot: cleanName,
+        role: MemberRole.member,
+        status: MemberStatus.active,
+        joinedAt: now,
+        addedByUserId: access.member.userId,
+      );
+      _db.groupMembers.add(member);
+      _touchGroup(groupId, now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.memberAdded,
+        entityType: 'member',
+        entityId: member.id,
+        summary: '${access.member.displayName} added $cleanName (name-only)',
+        now: now,
+      );
+      return member;
+    });
+  }
+
+  @override
+  Future<GroupMember> changeMemberRole({
+    required String groupId,
+    required String memberId,
+    required MemberRole newRole,
+  }) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    if (access.member.role != MemberRole.owner) {
+      throw AppException(
+        AppErrorCode.forbidden,
+        'Only the group owner can change roles.',
+      );
+    }
+    if (newRole == MemberRole.owner) {
+      throw AppException(
+        AppErrorCode.badRequest,
+        'Use Transfer Ownership to assign a new owner.',
+      );
+    }
+
+    return _db.runTransaction(() {
+      final idx = _db.groupMembers.indexWhere(
+        (m) => m.id == memberId && m.groupId == groupId && m.isActive,
+      );
+      if (idx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Member not found.');
+      }
+      final target = _db.groupMembers[idx];
+      if (target.role == MemberRole.owner) {
+        throw AppException(
+          AppErrorCode.badRequest,
+          'Transfer ownership before changing the owner role.',
+        );
+      }
+      if (target.isPlaceholder && newRole == MemberRole.admin) {
+        throw AppException(
+          AppErrorCode.badRequest,
+          'Name-only members cannot be promoted until they join with an account.',
+        );
+      }
+
+      final now = DateTime.now().toUtc();
+      final updated = target.copyWith(role: newRole);
+      _db.groupMembers[idx] = updated;
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.memberRoleChanged,
+        entityType: 'member',
+        entityId: target.id,
+        summary:
+            '${access.member.displayName} changed ${target.displayName} to ${newRole.label}',
+        now: now,
+      );
+      if (target.userId != null && target.userId != access.member.userId) {
+        _db.notifications.add(
+          NotificationItem(
+            id: _db.newId('ntf'),
+            userId: target.userId!,
+            type: NotificationType.memberRoleChanged,
+            title: 'Role updated in ${access.group.name}',
+            body: 'You are now ${newRole.label}.',
+            groupId: groupId,
+            entityType: 'members',
+            entityId: target.id,
+            createdAt: now,
+          ),
+        );
+      }
+      return updated;
+    });
+  }
+
+  @override
+  Future<void> removeMember({
+    required String groupId,
+    required String memberId,
+  }) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    _requireAdminOrOwner(access.member);
+
+    await _db.runTransaction(() {
+      final idx = _db.groupMembers.indexWhere(
+        (m) => m.id == memberId && m.groupId == groupId && m.isActive,
+      );
+      if (idx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Member not found.');
+      }
+      final target = _db.groupMembers[idx];
+      if (target.id == access.member.id) {
+        throw AppException(AppErrorCode.badRequest, 'Use Leave Group to leave.');
+      }
+      if (target.role == MemberRole.owner) {
+        throw AppException(
+          AppErrorCode.forbidden,
+          'The group owner cannot be removed.',
+        );
+      }
+      if (access.member.role == MemberRole.admin &&
+          target.role != MemberRole.member) {
+        throw AppException(
+          AppErrorCode.forbidden,
+          'Admins can only remove regular members.',
+        );
+      }
+
+      final detail = getGroupDetail(groupId);
+      final targetBal = detail.balances.byMemberId(target.id);
+      if ((targetBal?.netPaise ?? 0) != 0) {
+        throw AppException(
+          AppErrorCode.memberHasBalance,
+          '${target.displayName} has an unsettled balance of ${Money.formatInr(targetBal!.netPaise)}. Settle to ₹0.00 before removing.',
+        );
+      }
+
+      final now = DateTime.now().toUtc();
+      _db.groupMembers[idx] = target.copyWith(
+        status: MemberStatus.removed,
+        leftAt: now,
+      );
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.memberRemoved,
+        entityType: 'member',
+        entityId: target.id,
+        summary: '${access.member.displayName} removed ${target.displayName}',
+        now: now,
+      );
+      if (target.userId != null) {
+        _db.notifications.add(
+          NotificationItem(
+            id: _db.newId('ntf'),
+            userId: target.userId!,
+            type: NotificationType.memberRemoved,
+            title: 'Removed from ${access.group.name}',
+            body: '${access.member.displayName} removed you from this group.',
+            createdAt: now,
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  Future<void> leaveGroup(String groupId) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    if (access.member.role == MemberRole.owner) {
+      throw AppException(
+        AppErrorCode.forbidden,
+        'Transfer ownership to another active member before leaving this group.',
+      );
+    }
+
+    await _db.runTransaction(() {
+      final detail = getGroupDetail(groupId);
+      final myBal = detail.balances.byMemberId(access.member.id);
+      if ((myBal?.netPaise ?? 0) != 0) {
+        throw AppException(
+          AppErrorCode.memberHasBalance,
+          'Settle your balance (${Money.formatInr(myBal!.netPaise)}) to ₹0.00 before leaving.',
+        );
+      }
+
+      final now = DateTime.now().toUtc();
+      final idx = _db.groupMembers.indexWhere((m) => m.id == access.member.id);
+      _db.groupMembers[idx] = access.member.copyWith(
+        status: MemberStatus.left,
+        leftAt: now,
+      );
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.memberLeft,
+        entityType: 'member',
+        entityId: access.member.id,
+        summary: '${access.member.displayName} left the group',
+        now: now,
+      );
+    });
+  }
+
+  @override
+  Future<void> transferOwnership({
+    required String groupId,
+    required String toMemberId,
+  }) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    if (access.member.role != MemberRole.owner) {
+      throw AppException(
+        AppErrorCode.forbidden,
+        'Only the current owner can transfer ownership.',
+      );
+    }
+
+    await _db.runTransaction(() {
+      final targetIdx = _db.groupMembers.indexWhere(
+        (m) => m.id == toMemberId && m.groupId == groupId && m.isActive,
+      );
+      if (targetIdx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Target member not found.');
+      }
+      final target = _db.groupMembers[targetIdx];
+      if (target.isPlaceholder) {
+        throw AppException(
+          AppErrorCode.badRequest,
+          'Ownership can only be transferred to a registered member.',
+        );
+      }
+      if (target.id == access.member.id) return;
+
+      final ownerIdx = _db.groupMembers.indexWhere((m) => m.id == access.member.id);
+      final now = DateTime.now().toUtc();
+
+      // Maintain exactly one active OWNER atomically.
+      _db.groupMembers[ownerIdx] = access.member.copyWith(role: MemberRole.admin);
+      _db.groupMembers[targetIdx] = target.copyWith(role: MemberRole.owner);
+
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.ownershipTransferred,
+        entityType: 'member',
+        entityId: target.id,
+        summary:
+            '${access.member.displayName} transferred ownership to ${target.displayName}',
+        now: now,
+      );
+      if (target.userId != null) {
+        _db.notifications.add(
+          NotificationItem(
+            id: _db.newId('ntf'),
+            userId: target.userId!,
+            type: NotificationType.ownershipTransferred,
+            title: 'You are now the owner of ${access.group.name}',
+            body: '${access.member.displayName} transferred group ownership to you.',
+            groupId: groupId,
+            entityType: 'members',
+            entityId: target.id,
+            createdAt: now,
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  Future<CreatedInviteResult> createInvite({
+    required String groupId,
+    required int expiryDays,
+    bool singleUse = false,
+    String? claimMemberId,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    _requireAdminOrOwner(access.member);
+
+    if (expiryDays < 1 || expiryDays > 30) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Invite expiry must be 1–30 days.',
+      );
+    }
+
+    return _db.runTransaction(() {
+      if (claimMemberId != null) {
+        final placeholder = _db.groupMembers.any(
+          (m) =>
+              m.id == claimMemberId &&
+              m.groupId == groupId &&
+              m.isActive &&
+              m.isPlaceholder,
+        );
+        if (!placeholder) {
+          throw AppException(
+            AppErrorCode.validationFailed,
+            'Selected placeholder member is no longer unclaimed.',
+          );
+        }
+      }
+
+      // Generate 256-bit random token and store only its SHA-256 hash.
+      final bytes = List<int>.generate(24, (_) => _rng.nextInt(256));
+      final rawToken = bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+      final tokenHash = PasswordPolicy.sha256Hex(rawToken);
+      final now = DateTime.now().toUtc();
+
+      final invite = GroupInvite(
+        id: _db.newId('inv'),
+        groupId: groupId,
+        tokenHash: tokenHash,
+        createdById: access.member.userId!,
+        claimMemberId: claimMemberId,
+        expiresAt: now.add(Duration(days: expiryDays)),
+        maxUses: singleUse || claimMemberId != null ? 1 : null,
+        useCount: 0,
+        createdAt: now,
+      );
+      _db.groupInvites.add(invite);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.inviteCreated,
+        entityType: 'invite',
+        entityId: invite.id,
+        summary: '${access.member.displayName} created an invite link',
+        now: now,
+      );
+
+      return CreatedInviteResult(invite: invite, rawToken: rawToken);
+    });
+  }
+
+  @override
+  Future<void> revokeInvite({
+    required String groupId,
+    required String inviteId,
+  }) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    _requireAdminOrOwner(access.member);
+
+    await _db.runTransaction(() {
+      final idx = _db.groupInvites.indexWhere(
+        (i) => i.id == inviteId && i.groupId == groupId && !i.isRevoked,
+      );
+      if (idx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Invite not found.');
+      }
+      final now = DateTime.now().toUtc();
+      _db.groupInvites[idx] = _db.groupInvites[idx].copyWith(revokedAt: now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.inviteRevoked,
+        entityType: 'invite',
+        entityId: inviteId,
+        summary: '${access.member.displayName} revoked an invite link',
+        now: now,
+      );
+    });
+  }
+
+  @override
+  Future<void> refresh() async {}
+
+  @override
+  Future<void> refreshGroup(String groupId) async {}
+
+  @override
+  Future<InvitePreview> fetchInvitePreview(String rawToken) async {
+    return previewInvite(rawToken);
+  }
+
+  @override
+  InvitePreview previewInvite(String rawToken) {
+    final hash = PasswordPolicy.sha256Hex(rawToken.trim());
+    GroupInvite? invite;
+    for (final i in _db.groupInvites) {
+      if (i.tokenHash == hash) {
+        invite = i;
+        break;
+      }
+    }
+    if (invite == null) {
+      throw AppException(AppErrorCode.notFound, 'Invitation link not found.');
+    }
+
+    Group? group;
+    for (final g in _db.groups) {
+      if (g.id == invite.groupId && !g.isDeleted) {
+        group = g;
+        break;
+      }
+    }
+    if (group == null) {
+      throw AppException(AppErrorCode.notFound, 'Group no longer exists.');
+    }
+
+    String inviterName = 'Group admin';
+    for (final u in _db.users) {
+      if (u.id == invite.createdById) {
+        inviterName = u.name;
+        break;
+      }
+    }
+
+    final activeMembers = _db.groupMembers
+        .where((m) => m.groupId == group!.id && m.isActive)
+        .toList();
+    final actor = _db.activeUser;
+    final alreadyMember = actor != null &&
+        activeMembers.any((m) => m.userId == actor.id);
+
+    String? claimName;
+    if (invite.claimMemberId != null) {
+      for (final m in activeMembers) {
+        if (m.id == invite.claimMemberId && m.isPlaceholder) {
+          claimName = m.displayName;
+          break;
+        }
+      }
+    }
+
+    final unclaimed = activeMembers.where((m) => m.isPlaceholder).toList();
+    final now = DateTime.now().toUtc();
+
+    return InvitePreview(
+      inviteId: invite.id,
+      groupId: group.id,
+      groupName: group.name,
+      groupEmoji: group.emoji,
+      inviterName: inviterName,
+      activeMemberCount: activeMembers.length,
+      expiresAt: invite.expiresAt,
+      isExpired: invite.isExpiredAt(now),
+      isRevoked: invite.isRevoked,
+      isUsedUp: invite.isUsedUp,
+      isAlreadyMember: alreadyMember,
+      claimMemberName: claimName,
+      unclaimedPlaceholders: unclaimed,
+    );
+  }
+
+  @override
+  Future<String> acceptInvite({
+    required String rawToken,
+    String? claimMemberId,
+  }) async {
+    final actor = _db.requireUser();
+    final hash = PasswordPolicy.sha256Hex(rawToken.trim());
+
+    return _db.runTransaction(() {
+      final now = DateTime.now().toUtc();
+      final invIdx = _db.groupInvites.indexWhere((i) => i.tokenHash == hash);
+      if (invIdx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Invitation link not found.');
+      }
+      final invite = _db.groupInvites[invIdx];
+
+      final groupExists = _db.groups.any(
+        (g) => g.id == invite.groupId && !g.isDeleted,
+      );
+      if (!groupExists) {
+        throw AppException(AppErrorCode.notFound, 'Group no longer exists.');
+      }
+
+      // Existing member is simply taken to the group (Section B M6).
+      final existingIdx = _db.groupMembers.indexWhere(
+        (m) => m.groupId == invite.groupId && m.userId == actor.id,
+      );
+      if (existingIdx >= 0 && _db.groupMembers[existingIdx].isActive) {
+        _db.pendingInviteToken = null;
+        return invite.groupId;
+      }
+
+      if (!invite.isUsableAt(now)) {
+        throw AppException(
+          AppErrorCode.inviteUnusable,
+          invite.isRevoked
+              ? 'This invitation link has been revoked.'
+              : invite.isExpiredAt(now)
+                  ? 'This invitation link has expired.'
+                  : 'This invitation link has reached its usage limit.',
+        );
+      }
+
+      final activeCount = _db.groupMembers
+          .where((m) => m.groupId == invite.groupId && m.isActive)
+          .length;
+      final resolvedClaimId = claimMemberId ?? invite.claimMemberId;
+
+      if (resolvedClaimId == null && activeCount >= 50) {
+        throw AppException(
+          AppErrorCode.inviteUnusable,
+          'This group has reached the 50-member limit.',
+        );
+      }
+
+      // Increment useCount atomically.
+      _db.groupInvites[invIdx] = invite.copyWith(useCount: invite.useCount + 1);
+
+      late GroupMember joinedMember;
+      if (resolvedClaimId != null) {
+        final claimIdx = _db.groupMembers.indexWhere(
+          (m) =>
+              m.id == resolvedClaimId &&
+              m.groupId == invite.groupId &&
+              m.isActive &&
+              m.isPlaceholder,
+        );
+        if (claimIdx < 0) {
+          throw AppException(
+            AppErrorCode.inviteUnusable,
+            'That placeholder member has already been claimed.',
+          );
+        }
+        joinedMember = _db.groupMembers[claimIdx].copyWith(
+          userId: actor.id,
+          clearPlaceholderName: true,
+          displayNameSnapshot: actor.name,
+          joinedViaInviteId: invite.id,
+        );
+        _db.groupMembers[claimIdx] = joinedMember;
+      } else if (existingIdx >= 0) {
+        // Reactivate former member preserving historical expense references (D4).
+        joinedMember = _db.groupMembers[existingIdx].copyWith(
+          displayNameSnapshot: actor.name,
+          status: MemberStatus.active,
+          role: MemberRole.member,
+          clearLeftAt: true,
+          joinedViaInviteId: invite.id,
+        );
+        _db.groupMembers[existingIdx] = joinedMember;
+      } else {
+        joinedMember = GroupMember(
+          id: _db.newId('gm'),
+          groupId: invite.groupId,
+          userId: actor.id,
+          displayNameSnapshot: actor.name,
+          role: MemberRole.member,
+          status: MemberStatus.active,
+          joinedAt: now,
+          joinedViaInviteId: invite.id,
+        );
+        _db.groupMembers.add(joinedMember);
+      }
+
+      _db.pendingInviteToken = null;
+      _touchGroup(invite.groupId, now);
+      _appendActivity(
+        groupId: invite.groupId,
+        actorMemberId: joinedMember.id,
+        action: GroupActivityAction.memberJoined,
+        entityType: 'member',
+        entityId: joinedMember.id,
+        summary: '${actor.name} joined the group via invite',
+        now: now,
+      );
+
+      final groupName = _db.groups.firstWhere((g) => g.id == invite.groupId).name;
+      _notifyAffectedMembers(
+        groupId: invite.groupId,
+        actorUserId: actor.id,
+        type: NotificationType.memberJoined,
+        title: 'New member in $groupName',
+        body: '${actor.name} joined the group.',
+        entityType: 'members',
+        entityId: joinedMember.id,
+        now: now,
+      );
+
+      return invite.groupId;
+    });
+  }
+
+  @override
+  Future<Expense> createExpense({
+    required String groupId,
+    required String title,
+    required int totalPaise,
+    required SplitType splitType,
+    required String categoryId,
+    required String expenseDate,
+    String note = '',
+    required List<ExpensePayer> payers,
+    required List<SplitParticipantInput> splitInputs,
+    required String idempotencyKey,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty || cleanTitle.length > 80) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Title must be 1–80 characters.',
+        field: 'title',
+      );
+    }
+    CalendarDate.validate(expenseDate, field: 'expenseDate');
+
+    final activeMembers = SplitCalculator.orderMembers(
+      _db.groupMembers.where((m) => m.groupId == groupId && m.isActive),
+    );
+    final validMemberIds = activeMembers.map((m) => m.id).toSet();
+
+    final validatedPayers = SplitCalculator.validatePayers(
+      totalPaise: totalPaise,
+      payers: payers,
+      validMemberIds: validMemberIds,
+    );
+    final computedSplits = SplitCalculator.computeSplits(
+      totalPaise: totalPaise,
+      splitType: splitType,
+      inputs: splitInputs,
+      orderedGroupMembers: activeMembers,
+    );
+
+    final scope = 'group_expense:$groupId';
+    final payload = {
+      'title': cleanTitle,
+      'totalPaise': totalPaise,
+      'splitType': splitType.name,
+      'categoryId': categoryId,
+      'expenseDate': expenseDate,
+      'payers': validatedPayers.map((p) => p.toJson()).toList(),
+      'splits': computedSplits.map((s) => s.toJson()).toList(),
+    };
+
+    return _db.runTransaction(() {
+      final replayId = _db.findIdempotentResource(
+        scope: scope,
+        key: idempotencyKey,
+        requestPayload: payload,
+      );
+      if (replayId != null) {
+        return _db.expenses.firstWhere((e) => e.id == replayId);
+      }
+
+      final now = DateTime.now().toUtc();
+      final expense = Expense(
+        id: _db.newId('exp'),
+        groupId: groupId,
+        title: cleanTitle,
+        totalPaise: totalPaise,
+        splitType: splitType,
+        categoryId: categoryId,
+        expenseDate: expenseDate,
+        note: note.trim(),
+        createdById: access.member.id,
+        version: 1,
+        idempotencyKey: idempotencyKey,
+        payers: validatedPayers,
+        splits: computedSplits,
+        createdAt: now,
+        updatedAt: now,
+      );
+      _db.expenses.add(expense);
+      _db.saveIdempotency(
+        scope: scope,
+        key: idempotencyKey,
+        requestPayload: payload,
+        resourceId: expense.id,
+      );
+      _touchGroup(groupId, now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.expenseAdded,
+        entityType: 'expense',
+        entityId: expense.id,
+        summary:
+            '${access.member.displayName} added $cleanTitle · ${Money.formatInr(totalPaise)}',
+        metadata: {
+          'type': 'expense',
+          'status': 'completed',
+          'title': cleanTitle,
+          'amountPaise': totalPaise,
+          'groupId': groupId,
+          'groupName': access.group.name,
+        },
+        now: now,
+      );
+      _notifyAffectedMembers(
+        groupId: groupId,
+        actorUserId: access.member.userId!,
+        type: NotificationType.expenseAdded,
+        title: 'New expense in ${access.group.name}',
+        body:
+            '${access.member.displayName} added "$cleanTitle" (${Money.formatInr(totalPaise)})',
+        entityType: 'expense',
+        entityId: expense.id,
+        now: now,
+      );
+      return expense;
+    });
+  }
+
+  @override
+  Future<Expense> updateExpense({
+    required String groupId,
+    required String expenseId,
+    required int expectedVersion,
+    required String title,
+    required int totalPaise,
+    required SplitType splitType,
+    required String categoryId,
+    required String expenseDate,
+    String note = '',
+    required List<ExpensePayer> payers,
+    required List<SplitParticipantInput> splitInputs,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty || cleanTitle.length > 80) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Title must be 1–80 characters.',
+        field: 'title',
+      );
+    }
+    CalendarDate.validate(expenseDate, field: 'expenseDate');
+
+    return _db.runTransaction(() {
+      final idx = _db.expenses.indexWhere(
+        (e) => e.id == expenseId && e.groupId == groupId && !e.isDeleted,
+      );
+      if (idx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Expense not found.');
+      }
+      final existing = _db.expenses[idx];
+
+      if (access.member.role == MemberRole.member &&
+          existing.createdById != access.member.id) {
+        throw AppException(
+          AppErrorCode.forbidden,
+          'You can only edit expenses you created.',
+        );
+      }
+
+      if (existing.version != expectedVersion) {
+        throw AppException(
+          AppErrorCode.versionConflict,
+          'Someone else edited this expense. Reload the latest version before saving.',
+        );
+      }
+
+      final activeMembers = SplitCalculator.orderMembers(
+        _db.groupMembers.where((m) => m.groupId == groupId && m.isActive),
+      );
+      final validMemberIds = activeMembers.map((m) => m.id).toSet();
+
+      final validatedPayers = SplitCalculator.validatePayers(
+        totalPaise: totalPaise,
+        payers: payers,
+        validMemberIds: validMemberIds,
+      );
+      final computedSplits = SplitCalculator.computeSplits(
+        totalPaise: totalPaise,
+        splitType: splitType,
+        inputs: splitInputs,
+        orderedGroupMembers: activeMembers,
+      );
+
+      final now = DateTime.now().toUtc();
+      final updated = existing.copyWith(
+        title: cleanTitle,
+        totalPaise: totalPaise,
+        splitType: splitType,
+        categoryId: categoryId,
+        expenseDate: expenseDate,
+        note: note.trim(),
+        updatedById: access.member.id,
+        version: existing.version + 1,
+        payers: validatedPayers,
+        splits: computedSplits,
+        updatedAt: now,
+      );
+      _db.expenses[idx] = updated;
+      _touchGroup(groupId, now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.expenseUpdated,
+        entityType: 'expense',
+        entityId: updated.id,
+        summary:
+            '${access.member.displayName} updated $cleanTitle · ${Money.formatInr(totalPaise)}',
+        now: now,
+      );
+      _notifyAffectedMembers(
+        groupId: groupId,
+        actorUserId: access.member.userId!,
+        type: NotificationType.expenseUpdated,
+        title: 'Expense updated in ${access.group.name}',
+        body:
+            '${access.member.displayName} updated "$cleanTitle" (${Money.formatInr(totalPaise)})',
+        entityType: 'expense',
+        entityId: updated.id,
+        now: now,
+      );
+      return updated;
+    });
+  }
+
+  @override
+  Future<void> softDeleteExpense({
+    required String groupId,
+    required String expenseId,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+
+    await _db.runTransaction(() {
+      final idx = _db.expenses.indexWhere(
+        (e) => e.id == expenseId && e.groupId == groupId && !e.isDeleted,
+      );
+      if (idx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Expense not found.');
+      }
+      final existing = _db.expenses[idx];
+      if (access.member.role == MemberRole.member &&
+          existing.createdById != access.member.id) {
+        throw AppException(
+          AppErrorCode.forbidden,
+          'You can only delete expenses you created.',
+        );
+      }
+      final now = DateTime.now().toUtc();
+      _db.expenses[idx] = existing.copyWith(deletedAt: now, updatedAt: now);
+      _touchGroup(groupId, now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.expenseDeleted,
+        entityType: 'expense',
+        entityId: existing.id,
+        summary:
+            '${access.member.displayName} deleted ${existing.title} · ${Money.formatInr(existing.totalPaise)}',
+        now: now,
+      );
+      _notifyAffectedMembers(
+        groupId: groupId,
+        actorUserId: access.member.userId!,
+        type: NotificationType.expenseDeleted,
+        title: 'Expense removed in ${access.group.name}',
+        body:
+            '${access.member.displayName} deleted "${existing.title}" (${Money.formatInr(existing.totalPaise)})',
+        entityType: 'balances',
+        entityId: existing.id,
+        now: now,
+      );
+    });
+  }
+
+  @override
+  Future<void> restoreExpense({
+    required String groupId,
+    required String expenseId,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    await _db.runTransaction(() {
+      final idx = _db.expenses.indexWhere(
+        (e) => e.id == expenseId && e.groupId == groupId && e.isDeleted,
+      );
+      if (idx < 0) return;
+      final existing = _db.expenses[idx];
+      final now = DateTime.now().toUtc();
+      _db.expenses[idx] = existing.copyWith(
+        clearDeletedAt: true,
+        updatedAt: now,
+      );
+      _touchGroup(groupId, now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.expenseAdded,
+        entityType: 'expense',
+        entityId: existing.id,
+        summary: '${access.member.displayName} restored ${existing.title}',
+        now: now,
+      );
+    });
+  }
+
+  @override
+  Future<Settlement> recordSettlement({
+    required String groupId,
+    required String fromMemberId,
+    required String toMemberId,
+    required int amountPaise,
+    required String settledOn,
+    String note = '',
+    required String idempotencyKey,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    if (fromMemberId == toMemberId) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Sender and receiver must be different members.',
+        field: 'toMemberId',
+      );
+    }
+    if (amountPaise < Money.minPaise || amountPaise > Money.maxPaise) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Amount must be positive.',
+        field: 'amountPaise',
+      );
+    }
+    CalendarDate.validate(settledOn, field: 'settledOn');
+
+    // Member role can record settlements only involving themselves (Section A3).
+    if (access.member.role == MemberRole.member &&
+        fromMemberId != access.member.id &&
+        toMemberId != access.member.id) {
+      throw AppException(
+        AppErrorCode.forbidden,
+        'Members can only record settlements involving themselves.',
+      );
+    }
+
+    final fromMember = _db.groupMembers.firstWhere(
+      (m) => m.id == fromMemberId && m.groupId == groupId && m.isActive,
+      orElse: () => throw AppException(
+        AppErrorCode.validationFailed,
+        'Sender must be an active member of this group.',
+      ),
+    );
+    final toMember = _db.groupMembers.firstWhere(
+      (m) => m.id == toMemberId && m.groupId == groupId && m.isActive,
+      orElse: () => throw AppException(
+        AppErrorCode.validationFailed,
+        'Receiver must be an active member of this group.',
+      ),
+    );
+
+    final scope = 'settlement:$groupId';
+    final payload = {
+      'fromMemberId': fromMemberId,
+      'toMemberId': toMemberId,
+      'amountPaise': amountPaise,
+      'settledOn': settledOn,
+      'note': note.trim(),
+    };
+
+    return _db.runTransaction(() {
+      final replayId = _db.findIdempotentResource(
+        scope: scope,
+        key: idempotencyKey,
+        requestPayload: payload,
+      );
+      if (replayId != null) {
+        return _db.settlements.firstWhere((s) => s.id == replayId);
+      }
+
+      if (fromMember.userId == null) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'The payer must join with a registered account before requesting settlement confirmation.',
+          field: 'fromMemberId',
+        );
+      }
+
+      final hasDuplicatePending = _db.settlements.any(
+        (s) =>
+            !s.isDeleted &&
+            s.groupId == groupId &&
+            s.fromMemberId == fromMemberId &&
+            s.toMemberId == toMemberId &&
+            s.isPending,
+      );
+      if (hasDuplicatePending) {
+        throw AppException(
+          AppErrorCode.conflict,
+          'A pending settlement request already exists between these members.',
+        );
+      }
+
+      final recentGroupExpenses = _db.expenses
+          .where((e) => e.groupId == groupId && !e.isDeleted)
+          .toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      final relatedExpenses = recentGroupExpenses
+          .take(3)
+          .map((e) => '${e.title} (${Money.formatInr(e.totalPaise)})')
+          .toList();
+
+      final now = DateTime.now().toUtc();
+      final settlement = Settlement(
+        id: _db.newId('stl'),
+        groupId: groupId,
+        fromMemberId: fromMemberId,
+        toMemberId: toMemberId,
+        amountPaise: amountPaise,
+        note: note.trim(),
+        settledOn: settledOn,
+        status: SettlementStatus.pending,
+        requestedByMemberId: access.member.id,
+        createdById: access.member.id,
+        idempotencyKey: idempotencyKey,
+        createdAt: now,
+      );
+      _db.settlements.add(settlement);
+      _db.saveIdempotency(
+        scope: scope,
+        key: idempotencyKey,
+        requestPayload: payload,
+        resourceId: settlement.id,
+      );
+      _touchGroup(groupId, now);
+
+      final meta = <String, dynamic>{
+        'settlementId': settlement.id,
+        'groupId': groupId,
+        'groupName': access.group.name,
+        'type': 'settlement',
+        'status': 'pending',
+        'amountPaise': amountPaise,
+        'requestedByMemberId': access.member.id,
+        'requestedByName': access.member.displayName,
+        'fromMemberId': fromMember.id,
+        'fromName': fromMember.displayName,
+        'payerName': fromMember.displayName,
+        'toMemberId': toMember.id,
+        'toName': toMember.displayName,
+        'receiverName': toMember.displayName,
+        'settledOn': settledOn,
+        'note': note.trim(),
+        'relatedExpenses': relatedExpenses,
+      };
+
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.settlementRequested,
+        entityType: 'settlement',
+        entityId: settlement.id,
+        summary:
+            '${access.member.displayName} requested ${Money.formatInr(amountPaise)} (${fromMember.displayName} → ${toMember.displayName})',
+        metadata: meta,
+        now: now,
+      );
+
+      if (fromMember.userId != null &&
+          fromMember.userId != access.member.userId) {
+        final relatedSuffix = relatedExpenses.isEmpty
+            ? ''
+            : ' · Expenses: ${relatedExpenses.take(2).join(', ')}';
+        final noteSuffix =
+            note.trim().isEmpty ? '' : ' · Note: ${note.trim()}';
+        _db.notifications.add(
+          NotificationItem(
+            id: _db.newId('ntf'),
+            userId: fromMember.userId!,
+            type: NotificationType.settlementRequest,
+            title: 'Settlement request in ${access.group.name}',
+            body:
+                'Requested by ${access.member.displayName} · Payer: ${fromMember.displayName} owes ${Money.formatInr(amountPaise)} to ${toMember.displayName} · Group: ${access.group.name}$relatedSuffix$noteSuffix',
+            groupId: groupId,
+            entityType: 'settlement',
+            entityId: settlement.id,
+            metadata: meta,
+            createdAt: now,
+          ),
+        );
+      }
+      return settlement;
+    });
+  }
+
+  @override
+  Future<Settlement> confirmSettlement({
+    required String groupId,
+    required String settlementId,
+  }) async {
+    return _respondToSettlement(
+      groupId: groupId,
+      settlementId: settlementId,
+      nextStatus: SettlementStatus.completed,
+    );
+  }
+
+  @override
+  Future<Settlement> rejectSettlement({
+    required String groupId,
+    required String settlementId,
+    String? note,
+  }) async {
+    return _respondToSettlement(
+      groupId: groupId,
+      settlementId: settlementId,
+      nextStatus: SettlementStatus.rejected,
+      note: note,
+    );
+  }
+
+  Future<Settlement> _respondToSettlement({
+    required String groupId,
+    required String settlementId,
+    required SettlementStatus nextStatus,
+    String? note,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    return _db.runTransaction(() {
+      final idx = _db.settlements.indexWhere(
+        (s) => s.id == settlementId && s.groupId == groupId && !s.isDeleted,
+      );
+      if (idx < 0) {
+        throw AppException(
+          AppErrorCode.notFound,
+          'Settlement request not found.',
+        );
+      }
+      final existing = _db.settlements[idx];
+
+      final fromMember = _db.groupMembers.firstWhere(
+        (m) => m.id == existing.fromMemberId && m.groupId == groupId,
+        orElse: () => throw AppException(
+          AppErrorCode.notFound,
+          'Payer member not found.',
+        ),
+      );
+      final toMember = _db.groupMembers.firstWhere(
+        (m) => m.id == existing.toMemberId && m.groupId == groupId,
+        orElse: () => throw AppException(
+          AppErrorCode.notFound,
+          'Receiver member not found.',
+        ),
+      );
+
+      if (fromMember.userId == null ||
+          fromMember.userId != access.member.userId) {
+        throw AppException(
+          AppErrorCode.forbidden,
+          nextStatus == SettlementStatus.completed
+              ? 'Only the payer responsible for paying can confirm this settlement.'
+              : 'Only the payer responsible for paying can reject this settlement.',
+        );
+      }
+
+      if (existing.status == SettlementStatus.completed) {
+        throw AppException(
+          AppErrorCode.conflict,
+          nextStatus == SettlementStatus.completed
+              ? 'This settlement has already been confirmed.'
+              : 'Completed settlements cannot be rejected.',
+        );
+      }
+      if (existing.status == SettlementStatus.rejected) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'This settlement request was already rejected.',
+        );
+      }
+
+      final now = DateTime.now().toUtc();
+      final updated = existing.copyWith(
+        status: nextStatus,
+        respondedByMemberId: access.member.id,
+        respondedAt: now,
+      );
+      _db.settlements[idx] = updated;
+      _touchGroup(groupId, now);
+
+      final isCompleted = nextStatus == SettlementStatus.completed;
+      final cleanNote = note?.trim() ?? '';
+      final meta = <String, dynamic>{
+        'settlementId': updated.id,
+        'groupId': groupId,
+        'groupName': access.group.name,
+        'type': 'settlement',
+        'status': nextStatus.name,
+        'amountPaise': updated.amountPaise,
+        'requestedByMemberId': updated.effectiveRequestedByMemberId,
+        'fromMemberId': updated.fromMemberId,
+        'fromName': fromMember.displayName,
+        'payerName': fromMember.displayName,
+        'toMemberId': updated.toMemberId,
+        'toName': toMember.displayName,
+        'receiverName': toMember.displayName,
+        'respondedByMemberId': access.member.id,
+        'respondedByName': access.member.displayName,
+        'settledOn': updated.settledOn,
+        'note': cleanNote.isNotEmpty ? cleanNote : updated.note,
+      };
+
+      for (var i = 0; i < _db.notifications.length; i++) {
+        final n = _db.notifications[i];
+        if (n.entityId == updated.id && n.type == NotificationType.settlementRequest) {
+          _db.notifications[i] = n.copyWith(
+            readAt: n.readAt ?? now,
+            metadata: meta,
+          );
+        }
+      }
+
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: isCompleted
+            ? GroupActivityAction.settlementConfirmed
+            : GroupActivityAction.settlementRejected,
+        entityType: 'settlement',
+        entityId: updated.id,
+        summary: isCompleted
+            ? '${fromMember.displayName} paid ${Money.formatInr(updated.amountPaise)} to ${toMember.displayName} (Completed)'
+            : '${fromMember.displayName} rejected ${Money.formatInr(updated.amountPaise)} settlement request to ${toMember.displayName}',
+        metadata: meta,
+        now: now,
+      );
+
+      final requesterMember = _db.groupMembers
+          .where((m) =>
+              m.id == updated.effectiveRequestedByMemberId &&
+              m.groupId == groupId)
+          .firstOrNull;
+      final recipientIds = <String>{
+        if (toMember.userId != null && toMember.userId != access.member.userId)
+          toMember.userId!,
+        if (requesterMember?.userId != null &&
+            requesterMember!.userId != access.member.userId)
+          requesterMember.userId!,
+      };
+      for (final userId in recipientIds) {
+        _db.notifications.add(
+          NotificationItem(
+            id: _db.newId('ntf'),
+            userId: userId,
+            type: isCompleted
+                ? NotificationType.settlementConfirmed
+                : NotificationType.settlementRejected,
+            title: isCompleted
+                ? 'Settlement confirmed in ${access.group.name}'
+                : 'Settlement rejected in ${access.group.name}',
+            body: isCompleted
+                ? '${fromMember.displayName} confirmed paying ${Money.formatInr(updated.amountPaise)} to ${toMember.displayName}'
+                : '${fromMember.displayName} rejected the ${Money.formatInr(updated.amountPaise)} settlement request (${toMember.displayName})',
+            groupId: groupId,
+            entityType: 'settlement',
+            entityId: updated.id,
+            metadata: meta,
+            createdAt: now,
+          ),
+        );
+      }
+
+      return updated;
+    });
+  }
+
+  @override
+  Future<void> deleteSettlement({
+    required String groupId,
+    required String settlementId,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+
+    await _db.runTransaction(() {
+      final idx = _db.settlements.indexWhere(
+        (s) => s.id == settlementId && s.groupId == groupId && !s.isDeleted,
+      );
+      if (idx < 0) {
+        throw AppException(AppErrorCode.notFound, 'Settlement not found.');
+      }
+      final existing = _db.settlements[idx];
+      if (access.member.role == MemberRole.member &&
+          existing.createdById != access.member.id) {
+        throw AppException(
+          AppErrorCode.forbidden,
+          'You can only delete settlements you recorded.',
+        );
+      }
+
+      final now = DateTime.now().toUtc();
+      _db.settlements[idx] = existing.copyWith(deletedAt: now);
+      _touchGroup(groupId, now);
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.settlementDeleted,
+        entityType: 'settlement',
+        entityId: existing.id,
+        summary:
+            '${access.member.displayName} deleted a settlement of ${Money.formatInr(existing.amountPaise)}',
+        now: now,
+      );
+    });
+  }
+
+  @override
+  Future<void> sendPaymentReminder({
+    required String groupId,
+    required String debtorMemberId,
+    required int amountPaise,
+  }) async {
+    final access = _db.requireActiveGroupMember(groupId);
+    await _db.runTransaction(() {
+      final target = _db.groupMembers.firstWhere(
+        (m) => m.id == debtorMemberId && m.groupId == groupId && m.isActive,
+        orElse: () => throw AppException(AppErrorCode.notFound, 'Member not found.'),
+      );
+      if (target.userId == null) {
+        throw AppException(
+          AppErrorCode.badRequest,
+          '${target.displayName} is a name-only member without an account yet. Invite them to send reminders.',
+        );
+      }
+      if (target.userId == access.member.userId) return;
+
+      _db.notifications.add(
+        NotificationItem(
+          id: _db.newId('ntf'),
+          userId: target.userId!,
+          type: NotificationType.paymentReminder,
+          title: 'Balance reminder · ${access.group.name}',
+          body:
+              '${access.member.displayName} sent a gentle reminder for ${Money.formatInr(amountPaise)}',
+          groupId: groupId,
+          entityType: 'balances',
+          entityId: groupId,
+          createdAt: DateTime.now().toUtc(),
+        ),
+      );
+    });
+  }
+
+  void _requireAdminOrOwner(GroupMember member) {
+    if (member.role == MemberRole.member) {
+      throw AppException(
+        AppErrorCode.forbidden,
+        'Only group admins or the owner can perform this action.',
+      );
+    }
+  }
+
+  void _touchGroup(String groupId, DateTime now) {
+    final idx = _db.groups.indexWhere((g) => g.id == groupId);
+    if (idx >= 0) {
+      _db.groups[idx] = _db.groups[idx].copyWith(updatedAt: now);
+    }
+  }
+
+  void _appendActivity({
+    required String groupId,
+    required String actorMemberId,
+    required GroupActivityAction action,
+    required String entityType,
+    required String entityId,
+    required String summary,
+    Map<String, dynamic>? metadata,
+    required DateTime now,
+  }) {
+    _db.groupActivities.add(
+      GroupActivity(
+        id: _db.newId('act'),
+        groupId: groupId,
+        actorMemberId: actorMemberId,
+        action: action,
+        entityType: entityType,
+        entityId: entityId,
+        summary: summary,
+        metadata: metadata,
+        createdAt: now,
+      ),
+    );
+  }
+
+  void _notifyAffectedMembers({
+    required String groupId,
+    required String actorUserId,
+    required NotificationType type,
+    required String title,
+    required String body,
+    required String entityType,
+    required String entityId,
+    required DateTime now,
+  }) {
+    for (final m in _db.groupMembers) {
+      if (m.groupId == groupId &&
+          m.isActive &&
+          m.userId != null &&
+          m.userId != actorUserId) {
+        _db.notifications.add(
+          NotificationItem(
+            id: _db.newId('ntf'),
+            userId: m.userId!,
+            type: type,
+            title: title,
+            body: body,
+            groupId: groupId,
+            entityType: entityType,
+            entityId: entityId,
+            createdAt: now,
+          ),
+        );
+      }
+    }
+  }
+}
