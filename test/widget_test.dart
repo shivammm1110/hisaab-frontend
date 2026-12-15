@@ -493,6 +493,77 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
+
+  testWidgets('Owner can remove unsettled members and delete groups from UI',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Continue with Demo Data'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Groups'));
+    await tester.pumpAndSettle();
+    expect(find.text('Flat 402 · Indiranagar'), findsOneWidget);
+    expect(find.byTooltip('Owner actions'), findsWidgets);
+
+    await tester.tap(find.text('Flat 402 · Indiranagar'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Members'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Members'));
+    await tester.pumpAndSettle();
+
+    final bilalTile = find.widgetWithText(ListTile, 'Bilal Khan');
+    expect(bilalTile, findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: bilalTile,
+        matching: find.byType(PopupMenuButton<String>),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Remove member'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('currently owed'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bilal Khan removed from the group.'), findsOneWidget);
+    expect(find.text('Former members'), findsOneWidget);
+    expect(find.text('Removed'), findsOneWidget);
+
+    // Owner deletes the group directly from the header Owner options menu
+    await tester.tap(find.byTooltip('Owner options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete group'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete group'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Group deleted.'), findsOneWidget);
+    expect(find.text('Flat 402 · Indiranagar'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _SpyAuthRepository implements AuthRepository {

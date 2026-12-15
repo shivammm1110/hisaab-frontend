@@ -345,7 +345,8 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                 return const SizedBox.shrink();
                               },
                             ),
-                            if (step.fromMember.id != detail.callerMember.id &&
+                            if (step.fromMember.isActive &&
+                                step.fromMember.id != detail.callerMember.id &&
                                 !step.fromMember.isPlaceholder)
                               OutlinedButton.icon(
                                 onPressed: () async {
@@ -407,14 +408,30 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  b.member.id == detail.callerMember.id
-                                      ? '${b.member.displayName} (You)'
-                                      : b.member.displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style:
-                                      Theme.of(context).textTheme.titleMedium,
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      b.member.id == detail.callerMember.id
+                                          ? '${b.member.displayName} (You)'
+                                          : b.member.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium,
+                                    ),
+                                    if (!b.member.isActive)
+                                      PillBadge(
+                                        label: b.member.status == MemberStatus.left
+                                            ? 'Left'
+                                            : 'Removed',
+                                        backgroundColor: ext.softSurface,
+                                        textColor: ext.mutedText,
+                                      ),
+                                  ],
                                 ),
                                 Text(
                                   'Contribution ${b.contributionPercent.toStringAsFixed(1)}%',

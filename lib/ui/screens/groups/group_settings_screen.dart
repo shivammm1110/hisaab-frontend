@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../../app/theme.dart';
 import '../../../data/repositories.dart';
@@ -296,29 +295,13 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
                         backgroundColor: ext.negativeColor,
                         foregroundColor: Colors.white,
                       ),
-                      onPressed: () async {
-                        final ok = await showTypedConfirmDialog(
-                          context,
-                          title: 'Delete ${detail.group.name}?',
-                          message:
-                              'This permanently hides the group and its ledger for all members.',
-                          expectedText: detail.group.name,
-                          confirmLabel: 'Delete group',
-                        );
-                        if (!ok) return;
-                        try {
-                          await ref
-                              .read(groupRepoProvider)
-                              .deleteGroup(widget.groupId);
-                          ref.read(dataRevisionProvider.notifier).bump();
-                          if (context.mounted) {
-                            showAppMessage(context, 'Group deleted.');
-                            context.go('/groups');
-                          }
-                        } catch (e) {
-                          if (context.mounted) showAppError(context, e);
-                        }
-                      },
+                      onPressed: () => confirmAndDeleteGroup(
+                        context,
+                        ref,
+                        groupId: widget.groupId,
+                        groupName: detail.group.name,
+                        navigateToGroups: true,
+                      ),
                       icon: const Icon(Icons.delete_forever_rounded, size: 18),
                       label: const Text('Delete group'),
                     ),

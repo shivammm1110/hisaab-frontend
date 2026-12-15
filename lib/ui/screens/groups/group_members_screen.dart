@@ -91,11 +91,20 @@ class GroupMembersScreen extends ConsumerWidget {
                         }
                       },
                       onRemove: () async {
+                        final targetMember = activeMembers[i];
+                        final targetNet = detail.balances
+                                .byMemberId(targetMember.id)
+                                ?.netPaise ??
+                            0;
+                        final balanceWarning = targetNet == 0
+                            ? 'They will lose access immediately while past expenses keep their name.'
+                            : targetNet > 0
+                                ? '${targetMember.displayName} is currently owed ${Money.formatInr(targetNet)}. Removing them revokes access and cancels pending settlement requests immediately, while past expenses keep their name.'
+                                : '${targetMember.displayName} currently owes ${Money.formatInr(-targetNet)}. Removing them revokes access and cancels pending settlement requests immediately, while past expenses keep their name.';
                         final ok = await showConfirmDialog(
                           context,
-                          title: 'Remove ${activeMembers[i].displayName}?',
-                          message:
-                              'They will lose access immediately while past expenses keep their name.',
+                          title: 'Remove ${targetMember.displayName}?',
+                          message: balanceWarning,
                           confirmLabel: 'Remove',
                           destructive: true,
                         );
@@ -103,9 +112,18 @@ class GroupMembersScreen extends ConsumerWidget {
                         try {
                           await ref.read(groupRepoProvider).removeMember(
                                 groupId: groupId,
-                                memberId: activeMembers[i].id,
+                                memberId: targetMember.id,
                               );
+                          try {
+                            await ref.read(notificationRepoProvider).refresh();
+                          } catch (_) {}
                           ref.read(dataRevisionProvider.notifier).bump();
+                          if (context.mounted) {
+                            showAppMessage(
+                              context,
+                              '${targetMember.displayName} removed from the group.',
+                            );
+                          }
                         } catch (e) {
                           if (context.mounted) showAppError(context, e);
                         }

@@ -6,6 +6,7 @@ import '../../../domain/models.dart';
 import '../../../domain/money.dart';
 import '../../../state/providers.dart';
 import '../../widgets/common_widgets.dart';
+import '../../widgets/group_header_shell.dart';
 
 class GroupsListScreen extends ConsumerStatefulWidget {
   const GroupsListScreen({super.key});
@@ -185,7 +186,34 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
                           ),
                         ),
                         const SizedBox(width: 4),
-                        const Icon(Icons.chevron_right_rounded),
+                        if (item.callerMember.role == MemberRole.owner)
+                          PopupMenuButton<String>(
+                            tooltip: 'Owner actions',
+                            onSelected: (action) {
+                              if (action == 'settings') {
+                                context.go('/groups/${item.group.id}/settings');
+                              } else if (action == 'delete') {
+                                confirmAndDeleteGroup(
+                                  context,
+                                  ref,
+                                  groupId: item.group.id,
+                                  groupName: item.group.name,
+                                );
+                              }
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                value: 'settings',
+                                child: Text('Group settings'),
+                              ),
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Delete group'),
+                              ),
+                            ],
+                          )
+                        else
+                          const Icon(Icons.chevron_right_rounded),
                       ],
                     ),
                   );

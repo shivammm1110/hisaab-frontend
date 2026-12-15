@@ -4,9 +4,46 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
 import '../../data/repositories.dart';
+import '../../domain/models.dart';
 import '../../domain/money.dart';
 import '../../state/providers.dart';
 import 'common_widgets.dart';
+
+/// Shared confirmation + deletion flow for group owners across group screens.
+Future<bool> confirmAndDeleteGroup(
+  BuildContext context,
+  WidgetRef ref, {
+  required String groupId,
+  required String groupName,
+  bool navigateToGroups = false,
+}) async {
+  final ok = await showConfirmDialog(
+    context,
+    title: 'Delete $groupName?',
+    message:
+        'This permanently deletes the group, cancels pending settlement requests, and removes access for all members.',
+    confirmLabel: 'Delete group',
+    destructive: true,
+  );
+  if (!ok || !context.mounted) return false;
+  try {
+    await ref.read(groupRepoProvider).deleteGroup(groupId);
+    try {
+      await ref.read(notificationRepoProvider).refresh();
+    } catch (_) {}
+    ref.read(dataRevisionProvider.notifier).bump();
+    if (context.mounted) {
+      showAppMessage(context, 'Group deleted.');
+      if (navigateToGroups) {
+        context.go('/groups');
+      }
+    }
+    return true;
+  } catch (e) {
+    if (context.mounted) showAppError(context, e);
+    return false;
+  }
+}
 
 enum GroupSectionTab {
   expenses('Expenses', Icons.receipt_long_rounded),
@@ -166,6 +203,37 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                             ],
                           ),
                         ),
+                        if (detail.callerMember.role == MemberRole.owner)
+                          PopupMenuButton<String>(
+                            tooltip: 'Owner options',
+                            onSelected: (action) {
+                              if (action == 'settings') {
+                                _navigateTab(
+                                  context,
+                                  widget.groupId,
+                                  GroupSectionTab.settings,
+                                );
+                              } else if (action == 'delete') {
+                                confirmAndDeleteGroup(
+                                  context,
+                                  ref,
+                                  groupId: widget.groupId,
+                                  groupName: detail.group.name,
+                                  navigateToGroups: true,
+                                );
+                              }
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                value: 'settings',
+                                child: Text('Group settings'),
+                              ),
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Delete group'),
+                              ),
+                            ],
+                          ),
                       ],
                     ),
                     const SizedBox(height: 12),

@@ -146,14 +146,113 @@ void main() {
       );
     });
 
-    test('Member with non-zero net balance cannot be removed or leave', () async {
+    test('Admin cannot remove unsettled member, while Owner can remove anyone and delete group', () async {
       final db = LocalHisaabDatabase.inMemory(seedDemo: true);
+      final authRepo = LocalAuthRepository(db);
       final groupRepo = LocalGroupRepository(db);
+      final notifRepo = LocalNotificationRepository(db);
 
+      const pwd = 'StrongPassword#2026';
+      final ownerReg = await authRepo.register(
+        name: 'Owner User',
+        email: 'owner.inv@example.com',
+        password: pwd,
+        phone: '9111111111',
+      );
+      await authRepo.verifyEmail(
+        email: 'owner.inv@example.com',
+        code: ownerReg.simulatedOtpCode!,
+      );
+      final ownerId = authRepo.currentUser!.id;
+
+      final adminReg = await authRepo.register(
+        name: 'Admin User',
+        email: 'admin.inv@example.com',
+        password: pwd,
+        phone: '9222222222',
+      );
+      await authRepo.verifyEmail(
+        email: 'admin.inv@example.com',
+        code: adminReg.simulatedOtpCode!,
+      );
+      final adminId = authRepo.currentUser!.id;
+
+      final debtorReg = await authRepo.register(
+        name: 'Debtor User',
+        email: 'debtor.inv@example.com',
+        password: pwd,
+        phone: '9333333333',
+      );
+      await authRepo.verifyEmail(
+        email: 'debtor.inv@example.com',
+        code: debtorReg.simulatedOtpCode!,
+      );
+      final debtorId = authRepo.currentUser!.id;
+
+      // Owner creates group with Admin & Debtor
+      await authRepo.login(email: 'owner.inv@example.com', password: pwd);
+      final group = await groupRepo.createGroup(
+        name: 'Owner Powers Trip',
+        type: GroupType.trip,
+        emoji: '✈️',
+        memberUserIds: [adminId, debtorId],
+      );
+      final initial = groupRepo.getGroupDetail(group.id);
+      final ownerMember = initial.members.firstWhere((m) => m.userId == ownerId);
+      final adminMember = initial.members.firstWhere((m) => m.userId == adminId);
+      final debtorMember = initial.members.firstWhere((m) => m.userId == debtorId);
+
+      await groupRepo.changeMemberRole(
+        groupId: group.id,
+        memberId: adminMember.id,
+        newRole: MemberRole.admin,
+      );
+
+      // Owner pays ₹1,000 split between Owner & Debtor -> Debtor owes ₹500
+      await groupRepo.createExpense(
+        groupId: group.id,
+        title: 'Cab',
+        totalPaise: 100000,
+        splitType: SplitType.equal,
+        categoryId: 'cat_transport',
+        expenseDate: '2026-12-14',
+        payers: [ExpensePayer(memberId: ownerMember.id, paidPaise: 100000)],
+        splitInputs: [
+          SplitParticipantInput(memberId: ownerMember.id),
+          SplitParticipantInput(memberId: debtorMember.id),
+        ],
+        idempotencyKey: 'inv-owner-exp-1',
+      );
+
+      // Debtor requests ₹500 settlement from Owner
+      await authRepo.login(email: 'debtor.inv@example.com', password: pwd);
+      final pendingStl = await groupRepo.recordSettlement(
+        groupId: group.id,
+        fromMemberId: debtorMember.id,
+        toMemberId: ownerMember.id,
+        amountPaise: 50000,
+        settledOn: '2026-12-14',
+        idempotencyKey: 'inv-owner-stl-1',
+      );
+
+      // Debtor cannot leave while unsettled
+      expect(
+        () => groupRepo.leaveGroup(group.id),
+        throwsA(
+          isA<AppException>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.memberHasBalance,
+          ),
+        ),
+      );
+
+      // Admin cannot remove Debtor while unsettled
+      await authRepo.login(email: 'admin.inv@example.com', password: pwd);
       expect(
         () => groupRepo.removeMember(
-          groupId: 'grp_goa',
-          memberId: 'gm_goa_bilal',
+          groupId: group.id,
+          memberId: debtorMember.id,
         ),
         throwsA(
           isA<AppException>().having(
@@ -161,6 +260,68 @@ void main() {
             'code',
             AppErrorCode.memberHasBalance,
           ),
+        ),
+      );
+
+      // Admin cannot delete group
+      expect(
+        () => groupRepo.deleteGroup(group.id),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.forbidden),
+        ),
+      );
+
+      // Owner CAN remove unsettled Debtor AND cancel pending settlement/notifications
+      await authRepo.login(email: 'owner.inv@example.com', password: pwd);
+      await groupRepo.removeMember(
+        groupId: group.id,
+        memberId: debtorMember.id,
+      );
+      final afterRemoveDebtor = groupRepo.getGroupDetail(group.id);
+      expect(
+        afterRemoveDebtor.members
+            .firstWhere((m) => m.id == debtorMember.id)
+            .status,
+        MemberStatus.removed,
+      );
+      expect(
+        afterRemoveDebtor.settlements
+            .firstWhere((s) => s.id == pendingStl.id)
+            .status,
+        SettlementStatus.rejected,
+      );
+      final ownerNotifs = notifRepo.listNotifications();
+      expect(
+        ownerNotifs
+            .firstWhere((n) => n.entityId == pendingStl.id)
+            .metadata?['status'],
+        'rejected',
+      );
+
+      // Owner CAN remove Admin directly
+      await groupRepo.removeMember(
+        groupId: group.id,
+        memberId: adminMember.id,
+      );
+      expect(
+        groupRepo
+            .getGroupDetail(group.id)
+            .members
+            .firstWhere((m) => m.id == adminMember.id)
+            .status,
+        MemberStatus.removed,
+      );
+
+      // Owner CAN delete the group directly even with unsettled ledger
+      await groupRepo.deleteGroup(group.id);
+      expect(
+        groupRepo.listGroups().any((g) => g.group.id == group.id),
+        isFalse,
+      );
+      expect(
+        () => groupRepo.getGroupDetail(group.id),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.notFound),
         ),
       );
     });

@@ -370,7 +370,54 @@ class LocalGroupRepository implements GroupRepository {
       final now = DateTime.now().toUtc();
       final idx = _db.groups.indexWhere((g) => g.id == groupId);
       _db.groups[idx] = access.group.copyWith(deletedAt: now, updatedAt: now);
+      _rejectPendingSettlements(
+        groupId: groupId,
+        respondedByMemberId: access.member.id,
+        now: now,
+      );
     });
+  }
+
+  void _rejectPendingSettlements({
+    required String groupId,
+    required String respondedByMemberId,
+    required DateTime now,
+    String? memberId,
+  }) {
+    final rejectedIds = <String>{};
+    for (var i = 0; i < _db.settlements.length; i++) {
+      final s = _db.settlements[i];
+      if (s.isDeleted || s.groupId != groupId || !s.isPending) continue;
+      if (memberId != null &&
+          s.fromMemberId != memberId &&
+          s.toMemberId != memberId) {
+        continue;
+      }
+      _db.settlements[i] = s.copyWith(
+        status: SettlementStatus.rejected,
+        respondedByMemberId: respondedByMemberId,
+        respondedAt: now,
+        updatedAt: now,
+      );
+      rejectedIds.add(s.id);
+    }
+
+    for (var i = 0; i < _db.notifications.length; i++) {
+      final n = _db.notifications[i];
+      if (n.type != NotificationType.settlementRequest) continue;
+      final matchesGroup = memberId == null && n.groupId == groupId;
+      final matchesSettlement =
+          n.entityId != null && rejectedIds.contains(n.entityId);
+      if (!matchesGroup && !matchesSettlement) continue;
+
+      final nextMeta = Map<String, dynamic>.from(n.metadata ?? const {});
+      nextMeta['status'] = SettlementStatus.rejected.name;
+      nextMeta['respondedAt'] = now.toIso8601String();
+      _db.notifications[i] = n.copyWith(
+        readAt: n.readAt ?? now,
+        metadata: nextMeta,
+      );
+    }
   }
 
   @override
@@ -632,10 +679,11 @@ class LocalGroupRepository implements GroupRepository {
 
       final detail = getGroupDetail(groupId);
       final targetBal = detail.balances.byMemberId(target.id);
-      if ((targetBal?.netPaise ?? 0) != 0) {
+      final targetNetPaise = targetBal?.netPaise ?? 0;
+      if (access.member.role != MemberRole.owner && targetNetPaise != 0) {
         throw AppException(
           AppErrorCode.memberHasBalance,
-          '${target.displayName} has an unsettled balance of ${Money.formatInr(targetBal!.netPaise)}. Settle to ₹0.00 before removing.',
+          '${target.displayName} has an unsettled balance of ${Money.formatInr(targetNetPaise)}. Settle to ₹0.00 before removing.',
         );
       }
 
@@ -644,13 +692,22 @@ class LocalGroupRepository implements GroupRepository {
         status: MemberStatus.removed,
         leftAt: now,
       );
+      _touchGroup(groupId, now);
+      _rejectPendingSettlements(
+        groupId: groupId,
+        memberId: target.id,
+        respondedByMemberId: access.member.id,
+        now: now,
+      );
       _appendActivity(
         groupId: groupId,
         actorMemberId: access.member.id,
         action: GroupActivityAction.memberRemoved,
         entityType: 'member',
         entityId: target.id,
-        summary: '${access.member.displayName} removed ${target.displayName}',
+        summary: targetNetPaise == 0
+            ? '${access.member.displayName} removed ${target.displayName}'
+            : '${access.member.displayName} removed ${target.displayName} (unsettled balance ${Money.formatInr(targetNetPaise)})',
         now: now,
       );
       if (target.userId != null) {
