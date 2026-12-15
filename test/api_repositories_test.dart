@@ -1082,6 +1082,33 @@ void main() {
       expect(capturedSignInIdentifier, '+919123456789');
       expect(phoneLogin.user.id, 'usr_bob');
 
+      // Outdated server returning 404 on /api/auth/sign-in/identifier surfaces clear guidance
+      final staleServerClient = HisaabApiClient(
+        prefs: prefs,
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/auth/sign-in/identifier') {
+            return http.Response('', 404);
+          }
+          return utf8Json({'data': {}}, 200);
+        }),
+        initialBaseUrl: 'http://localhost:3000',
+      );
+      final staleAuthRepo = ApiAuthRepository(
+        client: staleServerClient,
+        shadowDb: LocalHisaabDatabase.inMemory(),
+      );
+      await expectLater(
+        staleAuthRepo.login(
+          email: '9123456789',
+          password: 'HisaabStrong#2026',
+        ),
+        throwsA(
+          isA<AppException>()
+              .having((e) => e.code, 'code', AppErrorCode.notFound)
+              .having((e) => e.message, 'message', contains('Redeploy the backend')),
+        ),
+      );
+
       final matched = await groupRepo.searchUserByPhone('98765 43210');
       expect(matched?.name, 'Alice Verma');
       expect(matched?.id, 'usr_alice');

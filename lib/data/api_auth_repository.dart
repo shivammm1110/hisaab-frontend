@@ -261,6 +261,12 @@ class ApiAuthRepository implements AuthRepository {
           details: {'unverifiedEmail': verifyEmailAddress},
         );
       }
+      if (!isEmail && e.code == AppErrorCode.notFound) {
+        throw AppException(
+          AppErrorCode.notFound,
+          'Phone number login is not available on this server yet (404). Redeploy the backend to the latest version or sign in with your email address.',
+        );
+      }
       rethrow;
     }
 
