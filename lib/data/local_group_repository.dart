@@ -1432,13 +1432,10 @@ class LocalGroupRepository implements GroupRepository {
     }
     CalendarDate.validate(settledOn, field: 'settledOn');
 
-    // Member role can record settlements only involving themselves (Section A3).
-    if (access.member.role == MemberRole.member &&
-        fromMemberId != access.member.id &&
-        toMemberId != access.member.id) {
+    if (fromMemberId != access.member.id) {
       throw AppException(
         AppErrorCode.forbidden,
-        'Members can only record settlements involving themselves.',
+        'Only the member paying can send a settlement request from their own account.',
       );
     }
 
@@ -1476,11 +1473,11 @@ class LocalGroupRepository implements GroupRepository {
         return _db.settlements.firstWhere((s) => s.id == replayId);
       }
 
-      if (fromMember.userId == null) {
+      if (toMember.userId == null) {
         throw AppException(
           AppErrorCode.validationFailed,
-          'The payer must join with a registered account before requesting settlement confirmation.',
-          field: 'fromMemberId',
+          'The recipient must join with a registered account before receiving settlement requests.',
+          field: 'toMemberId',
         );
       }
 
@@ -1499,6 +1496,65 @@ class LocalGroupRepository implements GroupRepository {
         );
       }
 
+      final groupMembers =
+          _db.groupMembers.where((m) => m.groupId == groupId).toList();
+      final groupExpenses = _db.expenses
+          .where((e) => e.groupId == groupId && !e.isDeleted)
+          .toList();
+      final groupSettlements = _db.settlements
+          .where((s) => s.groupId == groupId && !s.isDeleted)
+          .toList();
+      final balances = BalanceCalculator.compute(
+        members: groupMembers,
+        expenses: groupExpenses,
+        settlements: groupSettlements,
+      );
+      final fromNet = balances.byMemberId(fromMemberId)?.netPaise ?? 0;
+      final toNet = balances.byMemberId(toMemberId)?.netPaise ?? 0;
+      final fromOwedPaise = fromNet < 0 ? -fromNet : 0;
+      final toOwedPaise = toNet > 0 ? toNet : 0;
+
+      if (fromOwedPaise <= 0) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'You do not have an outstanding balance to settle in this group.',
+          field: 'amountPaise',
+        );
+      }
+      if (toOwedPaise <= 0) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          '${toMember.displayName} is not owed any balance in this group.',
+          field: 'toMemberId',
+        );
+      }
+
+      var pendingOutgoing = 0;
+      var pendingIncoming = 0;
+      for (final st in groupSettlements) {
+        if (!st.isPending) continue;
+        if (st.fromMemberId == fromMemberId) {
+          pendingOutgoing += st.amountPaise;
+        }
+        if (st.toMemberId == toMemberId) {
+          pendingIncoming += st.amountPaise;
+        }
+      }
+      final remainingCapacity = [
+        fromOwedPaise - pendingOutgoing,
+        toOwedPaise - pendingIncoming,
+      ].reduce((a, b) => a < b ? a : b);
+      if (amountPaise > (remainingCapacity < 0 ? 0 : remainingCapacity)) {
+        final safeMax = remainingCapacity < 0 ? 0 : remainingCapacity;
+        throw AppException(
+          AppErrorCode.validationFailed,
+          safeMax > 0
+              ? 'Settlement amount exceeds your remaining outstanding balance (${Money.formatInr(safeMax)}).'
+              : 'Your full outstanding balance is already committed to pending settlement requests.',
+          field: 'amountPaise',
+        );
+      }
+
       final recentGroupExpenses = _db.expenses
           .where((e) => e.groupId == groupId && !e.isDeleted)
           .toList()
@@ -1514,6 +1570,8 @@ class LocalGroupRepository implements GroupRepository {
         groupId: groupId,
         fromMemberId: fromMemberId,
         toMemberId: toMemberId,
+        fromUserId: access.member.userId,
+        toUserId: toMember.userId,
         amountPaise: amountPaise,
         note: note.trim(),
         settledOn: settledOn,
@@ -1522,6 +1580,7 @@ class LocalGroupRepository implements GroupRepository {
         createdById: access.member.id,
         idempotencyKey: idempotencyKey,
         createdAt: now,
+        updatedAt: now,
       );
       _db.settlements.add(settlement);
       _db.saveIdempotency(
@@ -1542,9 +1601,11 @@ class LocalGroupRepository implements GroupRepository {
         'requestedByMemberId': access.member.id,
         'requestedByName': access.member.displayName,
         'fromMemberId': fromMember.id,
+        'fromUserId': access.member.userId,
         'fromName': fromMember.displayName,
         'payerName': fromMember.displayName,
         'toMemberId': toMember.id,
+        'toUserId': toMember.userId,
         'toName': toMember.displayName,
         'receiverName': toMember.displayName,
         'settledOn': settledOn,
@@ -1559,13 +1620,12 @@ class LocalGroupRepository implements GroupRepository {
         entityType: 'settlement',
         entityId: settlement.id,
         summary:
-            '${access.member.displayName} requested ${Money.formatInr(amountPaise)} (${fromMember.displayName} → ${toMember.displayName})',
+            '${fromMember.displayName} sent settlement request of ${Money.formatInr(amountPaise)} to ${toMember.displayName}',
         metadata: meta,
         now: now,
       );
 
-      if (fromMember.userId != null &&
-          fromMember.userId != access.member.userId) {
+      if (toMember.userId != null && toMember.userId != access.member.userId) {
         final relatedSuffix = relatedExpenses.isEmpty
             ? ''
             : ' · Expenses: ${relatedExpenses.take(2).join(', ')}';
@@ -1574,11 +1634,11 @@ class LocalGroupRepository implements GroupRepository {
         _db.notifications.add(
           NotificationItem(
             id: _db.newId('ntf'),
-            userId: fromMember.userId!,
+            userId: toMember.userId!,
             type: NotificationType.settlementRequest,
             title: 'Settlement request in ${access.group.name}',
             body:
-                'Requested by ${access.member.displayName} · Payer: ${fromMember.displayName} owes ${Money.formatInr(amountPaise)} to ${toMember.displayName} · Group: ${access.group.name}$relatedSuffix$noteSuffix',
+                '${fromMember.displayName} has sent you a settlement request of ${Money.formatInr(amountPaise)} in ${access.group.name}. Please verify whether you have received the payment.$relatedSuffix$noteSuffix',
             groupId: groupId,
             entityType: 'settlement',
             entityId: settlement.id,
@@ -1654,13 +1714,24 @@ class LocalGroupRepository implements GroupRepository {
         ),
       );
 
-      if (fromMember.userId == null ||
-          fromMember.userId != access.member.userId) {
+      final senderUserId = existing.fromUserId ?? fromMember.userId;
+      final isSenderOrRequester =
+          (senderUserId != null && senderUserId == access.member.userId) ||
+              existing.fromMemberId == access.member.id ||
+              existing.createdById == access.member.id ||
+              existing.effectiveRequestedByMemberId == access.member.id;
+      if (isSenderOrRequester) {
         throw AppException(
           AppErrorCode.forbidden,
-          nextStatus == SettlementStatus.completed
-              ? 'Only the payer responsible for paying can confirm this settlement.'
-              : 'Only the payer responsible for paying can reject this settlement.',
+          'You cannot confirm or reject your own settlement request.',
+        );
+      }
+
+      final recipientUserId = existing.toUserId ?? toMember.userId;
+      if (recipientUserId == null || recipientUserId != access.member.userId) {
+        throw AppException(
+          AppErrorCode.forbidden,
+          'Only the designated recipient can confirm or reject this settlement request.',
         );
       }
 
@@ -1675,7 +1746,9 @@ class LocalGroupRepository implements GroupRepository {
       if (existing.status == SettlementStatus.rejected) {
         throw AppException(
           AppErrorCode.validationFailed,
-          'This settlement request was already rejected.',
+          nextStatus == SettlementStatus.completed
+              ? 'Rejected settlement requests cannot be confirmed.'
+              : 'This settlement request was already rejected.',
         );
       }
 
@@ -1684,6 +1757,7 @@ class LocalGroupRepository implements GroupRepository {
         status: nextStatus,
         respondedByMemberId: access.member.id,
         respondedAt: now,
+        updatedAt: now,
       );
       _db.settlements[idx] = updated;
       _touchGroup(groupId, now);
@@ -1699,15 +1773,17 @@ class LocalGroupRepository implements GroupRepository {
         'amountPaise': updated.amountPaise,
         'requestedByMemberId': updated.effectiveRequestedByMemberId,
         'fromMemberId': updated.fromMemberId,
+        'fromUserId': senderUserId,
         'fromName': fromMember.displayName,
         'payerName': fromMember.displayName,
         'toMemberId': updated.toMemberId,
+        'toUserId': recipientUserId,
         'toName': toMember.displayName,
         'receiverName': toMember.displayName,
         'respondedByMemberId': access.member.id,
         'respondedByName': access.member.displayName,
         'settledOn': updated.settledOn,
-        'note': cleanNote.isNotEmpty ? cleanNote : updated.note,
+        'note': !isCompleted && cleanNote.isNotEmpty ? cleanNote : updated.note,
       };
 
       for (var i = 0; i < _db.notifications.length; i++) {
@@ -1729,29 +1805,17 @@ class LocalGroupRepository implements GroupRepository {
         entityType: 'settlement',
         entityId: updated.id,
         summary: isCompleted
-            ? '${fromMember.displayName} paid ${Money.formatInr(updated.amountPaise)} to ${toMember.displayName} (Completed)'
-            : '${fromMember.displayName} rejected ${Money.formatInr(updated.amountPaise)} settlement request to ${toMember.displayName}',
+            ? '${fromMember.displayName} paid ${Money.formatInr(updated.amountPaise)} to ${toMember.displayName} (Confirmed)'
+            : '${toMember.displayName} rejected ${fromMember.displayName}\'s ${Money.formatInr(updated.amountPaise)} settlement request',
         metadata: meta,
         now: now,
       );
 
-      final requesterMember = _db.groupMembers
-          .where((m) =>
-              m.id == updated.effectiveRequestedByMemberId &&
-              m.groupId == groupId)
-          .firstOrNull;
-      final recipientIds = <String>{
-        if (toMember.userId != null && toMember.userId != access.member.userId)
-          toMember.userId!,
-        if (requesterMember?.userId != null &&
-            requesterMember!.userId != access.member.userId)
-          requesterMember.userId!,
-      };
-      for (final userId in recipientIds) {
+      if (senderUserId != null && senderUserId != access.member.userId) {
         _db.notifications.add(
           NotificationItem(
             id: _db.newId('ntf'),
-            userId: userId,
+            userId: senderUserId,
             type: isCompleted
                 ? NotificationType.settlementConfirmed
                 : NotificationType.settlementRejected,
@@ -1759,8 +1823,8 @@ class LocalGroupRepository implements GroupRepository {
                 ? 'Settlement confirmed in ${access.group.name}'
                 : 'Settlement rejected in ${access.group.name}',
             body: isCompleted
-                ? '${fromMember.displayName} confirmed paying ${Money.formatInr(updated.amountPaise)} to ${toMember.displayName}'
-                : '${fromMember.displayName} rejected the ${Money.formatInr(updated.amountPaise)} settlement request (${toMember.displayName})',
+                ? '${toMember.displayName} confirmed your settlement request of ${Money.formatInr(updated.amountPaise)} in ${access.group.name}.'
+                : '${toMember.displayName} rejected your settlement request of ${Money.formatInr(updated.amountPaise)} in ${access.group.name}.${cleanNote.isNotEmpty ? ' Note: $cleanNote' : ''}',
             groupId: groupId,
             entityType: 'settlement',
             entityId: updated.id,

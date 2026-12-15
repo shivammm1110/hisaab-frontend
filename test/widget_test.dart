@@ -282,13 +282,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(spyGroup.refreshGroupIds.length, greaterThanOrEqualTo(2));
 
-    // Open Request / Settle from Balances, submit pending request, and verify zero RenderFlex overflow
-    await tester.tap(find.text('Request / Settle').first);
+    // Open Send settlement from Balances, submit pending request, and verify zero RenderFlex overflow
+    await tester.tap(find.text('Send settlement').first);
     await tester.pumpAndSettle();
-    expect(find.text('Request / record settlement'), findsOneWidget);
-    expect(find.text('Send settlement request'), findsOneWidget);
-    await tester.ensureVisible(find.text('Send settlement request'));
-    await tester.tap(find.text('Send settlement request'));
+    expect(find.text('Settlements'), findsOneWidget);
+    final sendRequestBtn =
+        find.widgetWithText(FilledButton, 'Send settlement request');
+    expect(sendRequestBtn, findsOneWidget);
+    await tester.ensureVisible(sendRequestBtn);
+    await tester.tap(sendRequestBtn);
     await tester.pumpAndSettle();
     expect(find.text('Suggested settlement plan'), findsOneWidget);
 

@@ -89,13 +89,29 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
     if (_initialized) return;
     _initialized = true;
     final active = detail.members.where((m) => m.isActive).toList();
-    if (active.length >= 2) {
-      _fromMemberId = widget.initialFromMemberId ?? active.first.id;
-      _toMemberId = widget.initialToMemberId ??
-          active.firstWhere((m) => m.id != _fromMemberId).id;
+    final callerId = detail.callerMember.id;
+    _fromMemberId = callerId;
+    final others = active.where((m) => m.id != callerId).toList();
+    if (others.isNotEmpty) {
+      final preferredTo = widget.initialToMemberId != null &&
+              others.any((m) => m.id == widget.initialToMemberId)
+          ? widget.initialToMemberId
+          : detail.settlementPlan
+              .where((s) => s.fromMember.id == callerId)
+              .map((s) => s.toMember.id)
+              .firstOrNull;
+      _toMemberId = preferredTo ?? others.first.id;
     }
     if (widget.initialAmountPaise != null && widget.initialAmountPaise! > 0) {
       _amountCtrl.text = Money.toEditableString(widget.initialAmountPaise!);
+    } else {
+      final suggested = detail.settlementPlan
+          .where((s) => s.fromMember.id == callerId && s.toMember.id == _toMemberId)
+          .map((s) => s.amountPaise)
+          .firstOrNull;
+      if (suggested != null && suggested > 0) {
+        _amountCtrl.text = Money.toEditableString(suggested);
+      }
     }
   }
 
@@ -135,16 +151,43 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
     _init(detail);
 
     final activeMembers = detail.members.where((m) => m.isActive).toList();
+    final otherMembers =
+        activeMembers.where((m) => m.id != detail.callerMember.id).toList();
     final memberById = {for (final m in detail.members) m.id: m};
     final ext = context.hisaab;
 
-    // Warn if recording larger than suggested debt (F9).
     final enteredPaise = Money.parseNonNegativePaise(_amountCtrl.text);
-    final fromNet =
-        detail.balances.byMemberId(_fromMemberId ?? '')?.netPaise ?? 0;
-    final fromDebt = fromNet < 0 ? -fromNet : 0;
-    final showOverWarning = enteredPaise > 0 &&
-        ((fromDebt > 0 && enteredPaise > fromDebt) || fromDebt == 0);
+    final fromId = _fromMemberId ?? detail.callerMember.id;
+    final toId = _toMemberId;
+    final fromNet = detail.balances.byMemberId(fromId)?.netPaise ?? 0;
+    final toNet = toId != null
+        ? (detail.balances.byMemberId(toId)?.netPaise ?? 0)
+        : 0;
+    final fromOwedPaise = fromNet < 0 ? -fromNet : 0;
+    final toOwedPaise = toNet > 0 ? toNet : 0;
+    var pendingOutgoing = 0;
+    var pendingIncoming = 0;
+    for (final st in detail.settlements) {
+      if (!st.isPending) continue;
+      if (st.fromMemberId == fromId) pendingOutgoing += st.amountPaise;
+      if (toId != null && st.toMemberId == toId) {
+        pendingIncoming += st.amountPaise;
+      }
+    }
+    final maxAllowedPaise = (fromOwedPaise - pendingOutgoing) <
+            (toOwedPaise - pendingIncoming)
+        ? (fromOwedPaise - pendingOutgoing)
+        : (toOwedPaise - pendingIncoming);
+    final clampedMaxPaise = maxAllowedPaise < 0 ? 0 : maxAllowedPaise;
+    final String? validationWarning = fromOwedPaise <= 0
+        ? 'You do not have an outstanding balance to settle in this group.'
+        : toId != null && toOwedPaise <= 0
+            ? '${memberById[toId]?.displayName ?? 'This member'} is not owed any balance in this group.'
+            : clampedMaxPaise <= 0
+                ? 'Your remaining outstanding balance is already committed to pending settlement requests.'
+                : enteredPaise > clampedMaxPaise
+                    ? 'Amount exceeds remaining outstanding balance (${Money.formatInr(clampedMaxPaise)}).'
+                    : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -170,35 +213,27 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'Request / record settlement',
+                      'Send settlement request',
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Sends a confirmation request to the payer. Outstanding balances and totals update only after confirmation.',
+                      'Send a payment confirmation request to the recipient. Only they can confirm or reject receipt before balances update.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 16),
                     Row(
                       children: [
                         Expanded(
-                          child: DropdownButtonFormField<String>(
-                            initialValue: _fromMemberId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'From'),
-                            items: [
-                              for (final m in activeMembers)
-                                DropdownMenuItem(
-                                  value: m.id,
-                                  child: Text(
-                                    m.displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                            ],
-                            onChanged: (v) =>
-                                setState(() => _fromMemberId = v),
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'From (Sender)',
+                            ),
+                            child: Text(
+                              '${detail.callerMember.displayName} (You)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
                         const Padding(
@@ -207,11 +242,15 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                         ),
                         Expanded(
                           child: DropdownButtonFormField<String>(
-                            initialValue: _toMemberId,
+                            initialValue: otherMembers.any((m) => m.id == _toMemberId)
+                                ? _toMemberId
+                                : null,
                             isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'To'),
+                            decoration: const InputDecoration(
+                              labelText: 'To (Recipient)',
+                            ),
                             items: [
-                              for (final m in activeMembers)
+                              for (final m in otherMembers)
                                 DropdownMenuItem(
                                   value: m.id,
                                   child: Text(
@@ -232,7 +271,7 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                       large: true,
                       onChanged: (_) => setState(() {}),
                     ),
-                    if (showOverWarning) ...[
+                    if (validationWarning != null) ...[
                       const SizedBox(height: 10),
                       Container(
                         padding: const EdgeInsets.all(12),
@@ -241,7 +280,7 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: Text(
-                          'This is more than they currently owe in the group — saving it will create a reverse balance.',
+                          validationWarning,
                           style: TextStyle(
                             color: ext.warningColor,
                             fontSize: 12.5,
@@ -318,7 +357,9 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                               const SizedBox(height: 10),
                             ],
                             FilledButton(
-                              onPressed: (_saving || hasDuplicatePending)
+                              onPressed: (_saving ||
+                                      hasDuplicatePending ||
+                                      validationWarning != null)
                                   ? null
                                   : _save,
                               child: _saving
@@ -375,6 +416,10 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                                   s.createdById == detail.callerMember.id);
                           final canRespond = !detail.group.isArchived &&
                               s.isPending &&
+                              s.toMemberId == detail.callerMember.id &&
+                              s.effectiveRequestedByMemberId !=
+                                  detail.callerMember.id;
+                          final isWaitingForRecipient = s.isPending &&
                               s.fromMemberId == detail.callerMember.id;
                           final isBusy = _busySettlementIds.contains(s.id);
 
@@ -455,6 +500,25 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                                   ],
                                 ),
                               ),
+                              if (isWaitingForRecipient)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    12,
+                                  ),
+                                  child: Text(
+                                    'Waiting for $toName to confirm payment receipt',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: ext.warningColor,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                ),
                               if (canRespond)
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(

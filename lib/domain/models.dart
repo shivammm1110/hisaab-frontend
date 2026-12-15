@@ -1135,6 +1135,8 @@ class Settlement {
     required this.groupId,
     required this.fromMemberId,
     required this.toMemberId,
+    this.fromUserId,
+    this.toUserId,
     required this.amountPaise,
     this.note = '',
     required this.settledOn,
@@ -1145,6 +1147,7 @@ class Settlement {
     required this.createdById,
     required this.idempotencyKey,
     required this.createdAt,
+    this.updatedAt,
     this.deletedAt,
   });
 
@@ -1152,6 +1155,8 @@ class Settlement {
   final String groupId;
   final String fromMemberId;
   final String toMemberId;
+  final String? fromUserId;
+  final String? toUserId;
   final int amountPaise;
   final String note;
   final String settledOn; // YYYY-MM-DD
@@ -1162,6 +1167,7 @@ class Settlement {
   final String createdById; // GroupMember.id
   final String idempotencyKey;
   final DateTime createdAt;
+  final DateTime? updatedAt;
   final DateTime? deletedAt;
 
   bool get isDeleted => deletedAt != null;
@@ -1175,6 +1181,7 @@ class Settlement {
     String? requestedByMemberId,
     String? respondedByMemberId,
     DateTime? respondedAt,
+    DateTime? updatedAt,
     DateTime? deletedAt,
     bool clearDeletedAt = false,
   }) =>
@@ -1183,6 +1190,8 @@ class Settlement {
         groupId: groupId,
         fromMemberId: fromMemberId,
         toMemberId: toMemberId,
+        fromUserId: fromUserId,
+        toUserId: toUserId,
         amountPaise: amountPaise,
         note: note,
         settledOn: settledOn,
@@ -1193,6 +1202,7 @@ class Settlement {
         createdById: createdById,
         idempotencyKey: idempotencyKey,
         createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
         deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       );
 
@@ -1201,6 +1211,8 @@ class Settlement {
         'groupId': groupId,
         'fromMemberId': fromMemberId,
         'toMemberId': toMemberId,
+        'fromUserId': fromUserId,
+        'toUserId': toUserId,
         'amountPaise': amountPaise,
         'note': note,
         'settledOn': settledOn,
@@ -1211,6 +1223,9 @@ class Settlement {
         'createdById': createdById,
         'idempotencyKey': idempotencyKey,
         'createdAt': createdAt.toUtc().toIso8601String(),
+        'updatedAt': (updatedAt ?? respondedAt ?? createdAt)
+            .toUtc()
+            .toIso8601String(),
         'deletedAt': deletedAt?.toUtc().toIso8601String(),
       };
 
@@ -1228,6 +1243,8 @@ class Settlement {
         groupId: json['groupId'] as String,
         fromMemberId: json['fromMemberId'] as String,
         toMemberId: json['toMemberId'] as String,
+        fromUserId: json['fromUserId'] as String?,
+        toUserId: json['toUserId'] as String?,
         amountPaise: (json['amountPaise'] as num).toInt(),
         note: (json['note'] as String?) ?? '',
         settledOn: json['settledOn'] as String,
@@ -1240,6 +1257,9 @@ class Settlement {
         createdById: json['createdById'] as String,
         idempotencyKey: (json['idempotencyKey'] as String?) ?? '',
         createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
+        updatedAt: json['updatedAt'] != null
+            ? DateTime.parse(json['updatedAt'] as String).toUtc()
+            : null,
         deletedAt: json['deletedAt'] != null
             ? DateTime.parse(json['deletedAt'] as String).toUtc()
             : null,

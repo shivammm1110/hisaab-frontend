@@ -990,6 +990,8 @@ class ApiGroupRepository implements GroupRepository {
       groupId: json['groupId'] as String,
       fromMemberId: json['fromMemberId'] as String,
       toMemberId: json['toMemberId'] as String,
+      fromUserId: json['fromUserId'] as String?,
+      toUserId: json['toUserId'] as String?,
       amountPaise: (json['amountPaise'] as num).toInt(),
       note: (json['note'] as String?) ?? '',
       settledOn: json['settledOn'] as String,
@@ -1002,6 +1004,9 @@ class ApiGroupRepository implements GroupRepository {
       createdById: json['createdById'] as String,
       idempotencyKey: idempotencyKey,
       createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
+      updatedAt: json['updatedAt'] != null
+          ? DateTime.parse(json['updatedAt'] as String).toUtc()
+          : null,
       deletedAt: json['deletedAt'] != null
           ? DateTime.parse(json['deletedAt'] as String).toUtc()
           : null,

@@ -71,7 +71,12 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
         final balances = detail.balances.members;
         final memberById = {for (final m in detail.members) m.id: m};
         final pendingForMe = detail.settlements
-            .where((s) => s.isPending && s.fromMemberId == detail.callerMember.id)
+            .where(
+              (s) =>
+                  s.isPending &&
+                  s.toMemberId == detail.callerMember.id &&
+                  s.effectiveRequestedByMemberId != detail.callerMember.id,
+            )
             .toList();
 
         return Column(
@@ -97,7 +102,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                           children: [
                             Expanded(
                               child: Text(
-                                '${memberById[s.toMemberId]?.displayName ?? 'Member'} requested settlement',
+                                '${memberById[s.fromMemberId]?.displayName ?? 'Member'} sent a settlement request',
                                 style: Theme.of(context).textTheme.titleMedium,
                               ),
                             ),
@@ -113,7 +118,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'You (${memberById[s.fromMemberId]?.displayName ?? 'You'}) owe ${memberById[s.toMemberId]?.displayName ?? 'Member'}${s.note.isNotEmpty ? ' · ${s.note}' : ''}',
+                          '${memberById[s.fromMemberId]?.displayName ?? 'Member'} → You (${memberById[s.toMemberId]?.displayName ?? 'You'})${s.note.isNotEmpty ? ' · ${s.note}' : ''} · Verify receipt',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         const SizedBox(height: 10),
@@ -268,9 +273,14 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                     )
                                     .firstOrNull;
                                 if (existingPending != null) {
-                                  if (existingPending.fromMemberId ==
-                                          detail.callerMember.id &&
-                                      !detail.group.isArchived) {
+                                  final canConfirmAsRecipient =
+                                      existingPending.toMemberId ==
+                                              detail.callerMember.id &&
+                                          existingPending
+                                                  .effectiveRequestedByMemberId !=
+                                              detail.callerMember.id &&
+                                          !detail.group.isArchived;
+                                  if (canConfirmAsRecipient) {
                                     final isBusy = _busySettlementIds
                                         .contains(existingPending.id);
                                     return Wrap(
@@ -304,15 +314,15 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                   }
                                   return PillBadge(
                                     label:
-                                        'Pending ${step.fromMember.displayName}’s confirmation',
+                                        'Pending ${step.toMember.displayName}’s confirmation',
                                     backgroundColor: ext.warningSurface,
                                     textColor: ext.warningColor,
                                     icon: Icons.schedule_rounded,
                                   );
                                 }
-                                if (!detail.group.isArchived) {
-                                  final isReceiver =
-                                      step.toMember.id == detail.callerMember.id;
+                                if (!detail.group.isArchived &&
+                                    step.fromMember.id ==
+                                        detail.callerMember.id) {
                                   return FilledButton.tonalIcon(
                                     onPressed: () {
                                       final uri = Uri(
@@ -325,17 +335,11 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                       );
                                       context.push(uri.toString());
                                     },
-                                    icon: Icon(
-                                      isReceiver
-                                          ? Icons.send_rounded
-                                          : Icons.check_circle_outline_rounded,
+                                    icon: const Icon(
+                                      Icons.send_rounded,
                                       size: 18,
                                     ),
-                                    label: Text(
-                                      isReceiver
-                                          ? 'Request settlement'
-                                          : 'Request / Settle',
-                                    ),
+                                    label: const Text('Send settlement'),
                                   );
                                 }
                                 return const SizedBox.shrink();

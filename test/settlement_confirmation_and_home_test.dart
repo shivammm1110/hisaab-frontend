@@ -16,6 +16,8 @@ import 'package:hisaab/domain/models.dart';
 import 'package:hisaab/domain/split_calculator.dart';
 import 'package:hisaab/state/providers.dart';
 import 'package:hisaab/ui/screens/dashboard/dashboard_screen.dart';
+import 'package:hisaab/ui/screens/groups/group_balances_screen.dart';
+import 'package:hisaab/ui/screens/groups/group_settle_screen.dart';
 import 'package:hisaab/ui/screens/secondary/notifications_screen.dart';
 
 void main() {
@@ -123,12 +125,45 @@ void main() {
   }
 
   group('Group Settlement Confirmation & Home Calculations', () {
-    test('enforces confirmation workflow, rejection, duplicate prevention, and Home income/expense rules', () async {
+    test('enforces sender-initiated requests, recipient-only confirmation/rejection, partial/over-limit checks, and Home income/expense rules', () async {
       final ctx = await setupTwoUserGroupScenario();
       const password = 'StrongPassword#2026';
       final monthKey = CalendarDate.currentMonthKey();
 
-      // Person B initiates a ₹1,000 settlement request -> stays pending
+      // Receiver (Person B) or unauthorized user CANNOT send settlement on Person A's behalf (403)
+      expect(
+        () => ctx.groupRepo.recordSettlement(
+          groupId: ctx.groupId,
+          fromMemberId: ctx.memberAId,
+          toMemberId: ctx.memberBId,
+          amountPaise: 100000,
+          settledOn: CalendarDate.today(),
+          idempotencyKey: 'stl-spoof-b',
+        ),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.forbidden),
+        ),
+      );
+
+      // Login as Person A (the payer who owes ₹1,000 to Person B)
+      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
+
+      // Over-settlement (> ₹1,000 outstanding) is blocked cleanly
+      expect(
+        () => ctx.groupRepo.recordSettlement(
+          groupId: ctx.groupId,
+          fromMemberId: ctx.memberAId,
+          toMemberId: ctx.memberBId,
+          amountPaise: 150000,
+          settledOn: CalendarDate.today(),
+          idempotencyKey: 'stl-over-1',
+        ),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.validationFailed),
+        ),
+      );
+
+      // Scenario 1: Person A initiates a ₹1,000 settlement request to Person B -> stays pending
       final stl1 = await ctx.groupRepo.recordSettlement(
         groupId: ctx.groupId,
         fromMemberId: ctx.memberAId,
@@ -139,6 +174,8 @@ void main() {
         idempotencyKey: 'stl-req-1',
       );
       expect(stl1.status, SettlementStatus.pending);
+      expect(stl1.fromUserId, isNotNull);
+      expect(stl1.toUserId, isNotNull);
 
       // Duplicate pending request fails cleanly with CONFLICT
       expect(
@@ -155,13 +192,13 @@ void main() {
         ),
       );
 
-      // Scenario 4: While pending, balances and Home income/expenses remain unaffected
-      expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 100000);
-      final dashBPending = ctx.reportRepo.getDashboard(monthKey);
-      expect(dashBPending.monthSummary.incomePaise, 0);
-      expect(dashBPending.monthSummary.expensePaise, 200000);
-
-      // Non-payer (Person B) cannot confirm or reject
+      // Person A (sender) did NOT receive a settlement_request notification and CANNOT confirm/reject own request
+      expect(
+        ctx.notifRepo.listNotifications().any(
+              (n) => n.type == NotificationType.settlementRequest && n.entityId == stl1.id,
+            ),
+        isFalse,
+      );
       expect(
         () => ctx.groupRepo.confirmSettlement(
           groupId: ctx.groupId,
@@ -171,41 +208,104 @@ void main() {
           isA<AppException>().having((e) => e.code, 'code', AppErrorCode.forbidden),
         ),
       );
+      expect(
+        () => ctx.groupRepo.rejectSettlement(
+          groupId: ctx.groupId,
+          settlementId: stl1.id,
+        ),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.forbidden),
+        ),
+      );
 
-      // Switch to Person A (the payer)
-      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
-      final aNotifs = ctx.notifRepo.listNotifications();
-      final reqNotif = aNotifs.firstWhere(
+      // Switch to Person B (designated recipient)
+      await ctx.authRepo.login(email: ctx.personBEmail, password: password);
+
+      // While pending, balances and Home income/expenses remain unaffected
+      expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 100000);
+      final dashBPending = ctx.reportRepo.getDashboard(monthKey);
+      expect(dashBPending.monthSummary.incomePaise, 0);
+      expect(dashBPending.monthSummary.expensePaise, 200000);
+
+      // Person B received the confirmation notification with sender, amount, group & expense details
+      final bNotifs = ctx.notifRepo.listNotifications();
+      final reqNotif = bNotifs.firstWhere(
         (n) => n.type == NotificationType.settlementRequest && n.entityId == stl1.id,
       );
-      expect(reqNotif.body, contains('Person B'));
       expect(reqNotif.body, contains('Person A'));
+      expect(reqNotif.body, contains('₹1,000.00'));
       expect(reqNotif.body, contains('Trip Split'));
-      expect(reqNotif.body, contains('Hotel Stay'));
 
-      // Scenario 3: Person A rejects request -> outstanding stays ₹1,000, no balance/income/expense change
+      // Scenario 3: Person B rejects request -> outstanding stays ₹1,000, cannot confirm a rejected request
       final rejected = await ctx.groupRepo.rejectSettlement(
         groupId: ctx.groupId,
         settlementId: stl1.id,
-        note: 'Need split check',
+        note: 'Not received yet',
       );
       expect(rejected.status, SettlementStatus.rejected);
       expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 100000);
+      expect(
+        () => ctx.groupRepo.confirmSettlement(
+          groupId: ctx.groupId,
+          settlementId: stl1.id,
+        ),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.validationFailed),
+        ),
+      );
 
-      // Switch back to Person B and send new request
+      // Switch to Person A: received rejection notification; sends partial ₹400 then ₹600
+      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
+      expect(
+        ctx.notifRepo.listNotifications().any(
+              (n) => n.type == NotificationType.settlementRejected && n.entityId == stl1.id,
+            ),
+        isTrue,
+      );
+
+      final partial = await ctx.groupRepo.recordSettlement(
+        groupId: ctx.groupId,
+        fromMemberId: ctx.memberAId,
+        toMemberId: ctx.memberBId,
+        amountPaise: 40000,
+        settledOn: CalendarDate.today(),
+        note: 'Part 1',
+        idempotencyKey: 'stl-partial-1',
+      );
       await ctx.authRepo.login(email: ctx.personBEmail, password: password);
+      await ctx.groupRepo.confirmSettlement(
+        groupId: ctx.groupId,
+        settlementId: partial.id,
+      );
+      expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 60000);
+
+      // Person A sends remaining ₹600 -> trying ₹700 fails
+      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
+      expect(
+        () => ctx.groupRepo.recordSettlement(
+          groupId: ctx.groupId,
+          fromMemberId: ctx.memberAId,
+          toMemberId: ctx.memberBId,
+          amountPaise: 70000,
+          settledOn: CalendarDate.today(),
+          idempotencyKey: 'stl-over-2',
+        ),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.validationFailed),
+        ),
+      );
       final stl2 = await ctx.groupRepo.recordSettlement(
         groupId: ctx.groupId,
         fromMemberId: ctx.memberAId,
         toMemberId: ctx.memberBId,
-        amountPaise: 100000,
+        amountPaise: 60000,
         settledOn: CalendarDate.today(),
         note: 'Final settle',
         idempotencyKey: 'stl-req-2',
       );
 
-      // Scenario 2, 5, 6: Person A confirms -> cannot re-confirm -> balances 0, A expense unchanged
-      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
+      // Person B confirms remaining ₹600 -> re-confirm fails with CONFLICT -> balances 0
+      await ctx.authRepo.login(email: ctx.personBEmail, password: password);
       final confirmed = await ctx.groupRepo.confirmSettlement(
         groupId: ctx.groupId,
         settlementId: stl2.id,
@@ -223,12 +323,6 @@ void main() {
       );
 
       expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 0);
-      final dashAAfter = ctx.reportRepo.getDashboard(monthKey);
-      expect(dashAAfter.monthSummary.incomePaise, 0);
-      expect(dashAAfter.monthSummary.expensePaise, 0);
-
-      // Scenario 5 & 7 for Person B: Income +₹1,000, Expense remains ₹2,000 (not double-counted)
-      await ctx.authRepo.login(email: ctx.personBEmail, password: password);
       final dashBAfter = ctx.reportRepo.getDashboard(monthKey);
       expect(dashBAfter.monthSummary.incomePaise, 100000);
       expect(dashBAfter.monthSummary.expensePaise, 200000);
@@ -243,14 +337,27 @@ void main() {
           GroupActivityAction.settlementConfirmed,
         ]),
       );
+
+      // Switch to Person A -> confirmation notification present, expense remains ₹0
+      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
+      expect(
+        ctx.notifRepo.listNotifications().any(
+              (n) => n.type == NotificationType.settlementConfirmed && n.entityId == stl2.id,
+            ),
+        isTrue,
+      );
+      final dashAAfter = ctx.reportRepo.getDashboard(monthKey);
+      expect(dashAAfter.monthSummary.incomePaise, 0);
+      expect(dashAAfter.monthSummary.expensePaise, 0);
     });
 
-    testWidgets('Notifications screen confirms settlement & Dashboard displays Total Income, Total Expenses, and Group Activities',
+    testWidgets('UI shows Confirm/Reject ONLY to recipient (User B), never sender (User A), across Notifications, Balances, and Settle screens',
         (WidgetTester tester) async {
       final ctx = await setupTwoUserGroupScenario();
       const password = 'StrongPassword#2026';
 
-      // Person B initiates ₹1,000 request
+      // Person A (sender) submits ₹1,000 settlement request
+      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
       await ctx.groupRepo.recordSettlement(
         groupId: ctx.groupId,
         fromMemberId: ctx.memberAId,
@@ -260,8 +367,46 @@ void main() {
         idempotencyKey: 'widget-stl-1',
       );
 
-      // Sign in as Person A & pump NotificationsScreen
-      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
+      // 1. Verify Person A (sender) sees NO confirmation actions on Balances or Settle screens
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [databaseProvider.overrideWithValue(ctx.db)],
+          child: MaterialApp(
+            theme: HisaabTheme.light(),
+            home: GroupBalancesScreen(groupId: ctx.groupId),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm Settlement'), findsNothing);
+      expect(find.text('Confirmation requests for you'), findsNothing);
+      expect(find.textContaining('Pending Person B'), findsOneWidget);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [databaseProvider.overrideWithValue(ctx.db)],
+          child: MaterialApp(
+            theme: HisaabTheme.light(),
+            home: GroupSettleScreen(groupId: ctx.groupId),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm Settlement'), findsNothing);
+      expect(find.text('Reject Settlement'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.textContaining('Waiting for Person B to confirm'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Waiting for Person B to confirm'),
+        findsOneWidget,
+      );
+
+      // 2. Sign in as Person B (recipient) & verify NotificationsScreen shows Confirm/Reject and confirms cleanly
+      await ctx.authRepo.login(email: ctx.personBEmail, password: password);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [databaseProvider.overrideWithValue(ctx.db)],
@@ -282,8 +427,7 @@ void main() {
       expect(find.text('Confirm Settlement'), findsNothing);
       expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 0);
 
-      // Switch to Person B & pump DashboardScreen
-      await ctx.authRepo.login(email: ctx.personBEmail, password: password);
+      // 3. Pump DashboardScreen for Person B -> reflects ₹1,000 Total Income & ₹2,000 Total Expenses
       await tester.pumpWidget(
         ProviderScope(
           overrides: [databaseProvider.overrideWithValue(ctx.db)],

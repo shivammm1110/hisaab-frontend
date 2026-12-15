@@ -73,13 +73,22 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
             detail.settlements.where((s) => s.id == settlementId).firstOrNull;
         if (match != null) {
           return match.isPending &&
-              match.fromMemberId == detail.callerMember.id;
+              match.toMemberId == detail.callerMember.id &&
+              match.effectiveRequestedByMemberId != detail.callerMember.id;
         }
       } catch (_) {
         // Group may not be cached locally yet; fall back to notification metadata.
       }
     }
-    return item.metadata?['status'] == 'pending';
+    if (item.metadata?['status'] != 'pending') return false;
+    final currentUser = ref.read(authRepoProvider).currentUser;
+    final fromUserId = item.metadata?['fromUserId'] as String?;
+    final toUserId = item.metadata?['toUserId'] as String?;
+    if (currentUser != null && fromUserId == currentUser.id) return false;
+    if (currentUser != null && toUserId != null) {
+      return toUserId == currentUser.id;
+    }
+    return true;
   }
 
   SettlementStatus? _resolveSettlementBadge(NotificationItem item) {
