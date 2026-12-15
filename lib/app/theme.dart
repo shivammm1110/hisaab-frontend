@@ -279,6 +279,22 @@ abstract final class HisaabTheme {
           textStyle: baseText.labelLarge?.copyWith(fontWeight: FontWeight.w600),
         ),
       ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          backgroundColor: HisaabColors.surface,
+          foregroundColor: HisaabColors.textPrimary,
+          selectedBackgroundColor: HisaabColors.secondary,
+          selectedForegroundColor: HisaabColors.primary,
+          side: const BorderSide(color: HisaabColors.border),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: baseText.labelLarge?.copyWith(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
       chipTheme: ChipThemeData(
         backgroundColor: HisaabColors.secondarySoft,
         selectedColor: HisaabColors.secondary,
@@ -387,6 +403,22 @@ abstract final class HisaabTheme {
           minimumSize: const Size(0, 48),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+        ),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          backgroundColor: HisaabColors.darkSurface,
+          foregroundColor: HisaabColors.darkTextPrimary,
+          selectedBackgroundColor: HisaabColors.darkSecondary,
+          selectedForegroundColor: HisaabColors.darkTextPrimary,
+          side: const BorderSide(color: HisaabColors.darkBorder),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: baseText.labelLarge?.copyWith(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
       snackBarTheme: SnackBarThemeData(

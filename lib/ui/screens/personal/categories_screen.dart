@@ -105,11 +105,11 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen> {
               segments: const [
                 ButtonSegment(
                   value: TransactionKind.expense,
-                  label: Text('Expense'),
+                  label: SegmentLabel('Expense'),
                 ),
                 ButtonSegment(
                   value: TransactionKind.income,
-                  label: Text('Income'),
+                  label: SegmentLabel('Income'),
                 ),
               ],
               selected: {_kind},
@@ -355,11 +355,11 @@ class _CategoryEditorSheetState extends ConsumerState<_CategoryEditorSheet> {
                 segments: const [
                   ButtonSegment(
                     value: TransactionKind.expense,
-                    label: Text('Expense'),
+                    label: SegmentLabel('Expense'),
                   ),
                   ButtonSegment(
                     value: TransactionKind.income,
-                    label: Text('Income'),
+                    label: SegmentLabel('Income'),
                   ),
                 ],
                 selected: {_kind},

@@ -57,20 +57,21 @@ class PreferencesScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 14),
                 SegmentedButton<AppThemePreference>(
+                  showSelectedIcon: false,
                   segments: const [
                     ButtonSegment(
                       value: AppThemePreference.light,
-                      label: Text('Light'),
+                      label: SegmentLabel('Light'),
                       icon: Icon(Icons.light_mode_outlined),
                     ),
                     ButtonSegment(
                       value: AppThemePreference.dark,
-                      label: Text('Dark'),
+                      label: SegmentLabel('Dark'),
                       icon: Icon(Icons.dark_mode_outlined),
                     ),
                     ButtonSegment(
                       value: AppThemePreference.system,
-                      label: Text('System'),
+                      label: SegmentLabel('System'),
                       icon: Icon(Icons.brightness_auto_outlined),
                     ),
                   ],

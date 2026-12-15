@@ -14,6 +14,7 @@ import 'package:hisaab/data/repositories.dart';
 import 'package:hisaab/domain/models.dart';
 import 'package:hisaab/domain/split_calculator.dart';
 import 'package:hisaab/state/providers.dart';
+import 'package:hisaab/ui/screens/groups/group_expense_form_screen.dart';
 
 void main() {
   setUpAll(() {
@@ -438,6 +439,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Continue with Demo Data'), findsOneWidget);
     expect(find.text('All Your Cashflow in One Clear View'), findsNothing);
+  });
+
+  testWidgets(
+      'Split between segmented selector renders single-line cleanly on 320px narrow phones and high text scale',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(320, 760);
+    tester.view.devicePixelRatio = 1.0;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
+    final db = LocalHisaabDatabase.inMemory();
+    final authRepo = LocalAuthRepository(db);
+    await authRepo.loginDemoAccount();
+    final groupRepo = LocalGroupRepository(db);
+    final groups = groupRepo.listGroups();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: MaterialApp(
+          theme: HisaabTheme.light(),
+          home: GroupExpenseFormScreen(groupId: groups.first.group.id),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Split between'), findsOneWidget);
+    for (final label in const ['Equal', 'Exact', '%', 'Shares']) {
+      final finder = find.text(label);
+      expect(finder, findsOneWidget);
+      final textWidget = tester.widget<Text>(finder);
+      expect(textWidget.maxLines, 1);
+      expect(textWidget.softWrap, isFalse);
+      // Single-line text height stays compact (~18-24px), never wrapping to 2-3 lines (36px+).
+      expect(tester.getSize(finder).height, lessThanOrEqualTo(28));
+    }
+
+    // Switching across split modes at narrow width renders cleanly without overflow
+    for (final label in const ['Exact', '%', 'Shares', 'Equal']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
   });
 }
 

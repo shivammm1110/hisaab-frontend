@@ -79,15 +79,19 @@ class _GroupInviteScreenState extends ConsumerState<GroupInviteScreen> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 8),
-                    SegmentedButton<int>(
-                      segments: const [
-                        ButtonSegment(value: 1, label: Text('1 day')),
-                        ButtonSegment(value: 7, label: Text('7 days')),
-                        ButtonSegment(value: 30, label: Text('30 days')),
-                      ],
-                      selected: {_expiryDays},
-                      onSelectionChanged: (s) =>
-                          setState(() => _expiryDays = s.first),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<int>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(value: 1, label: SegmentLabel('1 day')),
+                          ButtonSegment(value: 7, label: SegmentLabel('7 days')),
+                          ButtonSegment(value: 30, label: SegmentLabel('30 days')),
+                        ],
+                        selected: {_expiryDays},
+                        onSelectionChanged: (s) =>
+                            setState(() => _expiryDays = s.first),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     SwitchListTile(

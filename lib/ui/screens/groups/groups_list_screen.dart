@@ -67,11 +67,11 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
                       segments: const [
                         ButtonSegment(
                           value: GroupStatus.active,
-                          label: Text('Active'),
+                          label: SegmentLabel('Active'),
                         ),
                         ButtonSegment(
                           value: GroupStatus.archived,
-                          label: Text('Archived'),
+                          label: SegmentLabel('Archived'),
                         ),
                       ],
                       selected: {_status},

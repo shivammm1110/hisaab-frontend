@@ -558,20 +558,28 @@ class _GroupExpenseFormScreenState
                 // Paid by section
                 SoftCard(
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
                         children: [
                           Text(
                             'Paid by',
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                           Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                'Multiple payers',
-                                style: Theme.of(context).textTheme.bodySmall,
+                              Flexible(
+                                child: Text(
+                                  'Multiple payers',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                               const SizedBox(width: 6),
                               Switch(
@@ -654,35 +662,72 @@ class _GroupExpenseFormScreenState
                 // Split between section
                 SoftCard(
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
                         'Split between',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 10),
-                      SegmentedButton<SplitType>(
-                        segments: const [
-                          ButtonSegment(
-                            value: SplitType.equal,
-                            label: Text('Equal'),
-                          ),
-                          ButtonSegment(
-                            value: SplitType.exact,
-                            label: Text('Exact'),
-                          ),
-                          ButtonSegment(
-                            value: SplitType.percentage,
-                            label: Text('%'),
-                          ),
-                          ButtonSegment(
-                            value: SplitType.shares,
-                            label: Text('Shares'),
-                          ),
-                        ],
-                        selected: {_splitType},
-                        onSelectionChanged: (s) =>
-                            setState(() => _splitType = s.first),
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          if (constraints.maxWidth < 230) {
+                            return Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final type in SplitType.values)
+                                  ChoiceChip(
+                                    label: SegmentLabel(
+                                      type == SplitType.percentage
+                                          ? '%'
+                                          : type.label,
+                                    ),
+                                    selected: _splitType == type,
+                                    showCheckmark: false,
+                                    onSelected: (_) =>
+                                        setState(() => _splitType = type),
+                                  ),
+                              ],
+                            );
+                          }
+                          return SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<SplitType>(
+                              showSelectedIcon: false,
+                              style: SegmentedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 10,
+                                ),
+                                minimumSize: const Size(0, 42),
+                                visualDensity: VisualDensity.compact,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              segments: const [
+                                ButtonSegment(
+                                  value: SplitType.equal,
+                                  label: SegmentLabel('Equal'),
+                                ),
+                                ButtonSegment(
+                                  value: SplitType.exact,
+                                  label: SegmentLabel('Exact'),
+                                ),
+                                ButtonSegment(
+                                  value: SplitType.percentage,
+                                  label: SegmentLabel('%'),
+                                ),
+                                ButtonSegment(
+                                  value: SplitType.shares,
+                                  label: SegmentLabel('Shares'),
+                                ),
+                              ],
+                              selected: {_splitType},
+                              onSelectionChanged: (s) =>
+                                  setState(() => _splitType = s.first),
+                            ),
+                          );
+                        },
                       ),
                       const SizedBox(height: 12),
                       PillBadge(
