@@ -1155,6 +1155,143 @@ void main() {
       expect(prefs.getString('hisaab_api_base_url_v1'), isNull);
     });
 
+    test('uses single-request /groups/sync and /groups/:id/sync plus debounced warmUp', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final requestedPaths = <String>[];
+      var healthCalls = 0;
+
+      final sampleSnap = {
+        'group': {
+          'id': 'grp_fast_1',
+          'name': 'Fast Group',
+          'type': 'trip',
+          'emoji': '⚡',
+          'description': '',
+          'currency': 'INR',
+          'status': 'active',
+          'startsOn': null,
+          'endsOn': null,
+          'createdById': 'usr_bob',
+          'createdAt': '2026-12-15T10:00:00.000Z',
+          'updatedAt': '2026-12-15T10:00:00.000Z',
+        },
+        'callerMember': {
+          'id': 'gm_bob',
+          'groupId': 'grp_fast_1',
+          'userId': 'usr_bob',
+          'isPlaceholder': false,
+          'displayName': 'Bob',
+          'role': 'owner',
+          'status': 'active',
+          'joinedAt': '2026-12-15T10:00:00.000Z',
+          'leftAt': null,
+        },
+        'members': [
+          {
+            'id': 'gm_bob',
+            'groupId': 'grp_fast_1',
+            'userId': 'usr_bob',
+            'isPlaceholder': false,
+            'displayName': 'Bob',
+            'role': 'owner',
+            'status': 'active',
+            'joinedAt': '2026-12-15T10:00:00.000Z',
+            'leftAt': null,
+          },
+        ],
+        'balances': {
+          'groupTotalPaise': 0,
+          'outstandingPaise': 0,
+          'members': [
+            {
+              'memberId': 'gm_bob',
+              'paidPaise': 0,
+              'owedPaise': 0,
+              'outSettlementPaise': 0,
+              'inSettlementPaise': 0,
+              'netPaise': 0,
+              'contributionPercent': 0,
+            },
+          ],
+          'settlementPlan': [],
+        },
+        'expenses': [],
+        'settlements': [],
+        'invites': [],
+        'activities': [],
+      };
+
+      final mockHttp = MockClient((req) async {
+        requestedPaths.add(req.url.path);
+        if (req.url.path == '/api/v1/health') {
+          healthCalls++;
+          return http.Response(
+            jsonEncode({'data': {'status': 'ok'}}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (req.url.path == '/api/v1/groups/sync') {
+          return http.Response(
+            jsonEncode({'data': [sampleSnap], 'meta': {}}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (req.url.path == '/api/v1/groups/grp_fast_1/sync') {
+          return http.Response(
+            jsonEncode({'data': sampleSnap, 'meta': {}}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response(
+          jsonEncode({'error': {'code': 'NOT_FOUND', 'message': req.url.path}}),
+          404,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final client = HisaabApiClient(
+        prefs: prefs,
+        httpClient: mockHttp,
+        initialBaseUrl: 'http://localhost:3000',
+      );
+      final now = DateTime.now().toUtc();
+      final user = UserProfile(
+        id: 'usr_bob',
+        name: 'Bob',
+        email: 'bob@example.com',
+        emailVerified: true,
+        passwordHash: '',
+        timezone: 'Asia/Kolkata',
+        theme: AppThemePreference.light,
+        currency: 'INR',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final groupRepo = ApiGroupRepository(
+        client: client,
+        getCurrentUser: () => user,
+      );
+
+      await Future.wait([client.warmUp(), client.warmUp()]);
+      expect(healthCalls, 1);
+
+      await groupRepo.syncFromServer();
+      expect(groupRepo.listGroups(), hasLength(1));
+      expect(groupRepo.getGroupDetail('grp_fast_1').group.name, 'Fast Group');
+      expect(requestedPaths, ['/api/v1/health', '/api/v1/groups/sync']);
+
+      await groupRepo.refreshGroup('grp_fast_1');
+      expect(requestedPaths, [
+        '/api/v1/health',
+        '/api/v1/groups/sync',
+        '/api/v1/groups/grp_fast_1/sync',
+      ]);
+    });
+
     test('loads API_BASE_URL, API_ORIGIN, and API_TIMEOUT_SECONDS from flutter_dotenv', () async {
       dotenv.loadFromString(
         envString: '''

@@ -67,6 +67,27 @@ class ApiGroupRepository implements GroupRepository {
       return;
     }
 
+    try {
+      final syncRes = await _client.getJson('/api/v1/groups/sync');
+      final rawSnapshots = syncRes['data'] as List? ?? const [];
+      _groupList = [];
+      _detailsByGroupId.clear();
+      for (final raw in rawSnapshots) {
+        _applySyncSnapshot(
+          raw as Map<String, dynamic>,
+          persist: false,
+        );
+      }
+      _persistCache();
+      return;
+    } on AppException catch (e) {
+      if (e.code != AppErrorCode.notFound) rethrow;
+    }
+
+    await _legacySyncFromServer();
+  }
+
+  Future<void> _legacySyncFromServer() async {
     final listRes = await _client.getJson('/api/v1/groups');
     final rawItems = listRes['data'] as List? ?? const [];
     final items = rawItems
@@ -77,11 +98,115 @@ class ApiGroupRepository implements GroupRepository {
     final ids = items.map((g) => g.group.id).toSet();
     _detailsByGroupId.removeWhere((k, _) => !ids.contains(k));
 
-    await Future.wait(items.map((item) => _hydrateGroupDetail(item.group.id, persist: false)));
+    await Future.wait(
+      items.map((item) => _legacyHydrateGroupDetail(item.group.id, persist: false)),
+    );
     _persistCache();
   }
 
+  GroupDetailData _buildAndStoreDetail({
+    required Group group,
+    required GroupMember callerMember,
+    required List<GroupMember> members,
+    required Map<String, dynamic> balancesDto,
+    required List<Expense> expenses,
+    required List<Settlement> settlements,
+    required List<GroupInvite> invites,
+    required List<GroupActivity> activities,
+    required bool persist,
+  }) {
+    final membersById = {for (final m in members) m.id: m};
+    final balances = _balancesFromDto(balancesDto, membersById);
+    final rawPlan = balancesDto['settlementPlan'] as List? ?? const [];
+    final settlementPlan = <SettlementSuggestion>[];
+    for (final stepRaw in rawPlan) {
+      final step = stepRaw as Map<String, dynamic>;
+      final fromM = membersById[step['fromMemberId'] as String];
+      final toM = membersById[step['toMemberId'] as String];
+      if (fromM != null && toM != null) {
+        settlementPlan.add(
+          SettlementSuggestion(
+            fromMember: fromM,
+            toMember: toM,
+            amountPaise: (step['amountPaise'] as num).toInt(),
+          ),
+        );
+      }
+    }
+
+    final hydrated = GroupDetailData(
+      group: group,
+      callerMember: callerMember,
+      members: members,
+      expenses: expenses,
+      settlements: settlements,
+      balances: balances,
+      settlementPlan: settlementPlan,
+      invites: invites,
+      activities: activities,
+    );
+
+    _detailsByGroupId[group.id] = hydrated;
+    _upsertGroupListItemFromDetail(hydrated);
+    if (persist) _persistCache();
+    return hydrated;
+  }
+
+  GroupDetailData _applySyncSnapshot(
+    Map<String, dynamic> snap, {
+    bool persist = true,
+  }) {
+    final group = _groupFromDto(snap['group'] as Map<String, dynamic>);
+    final callerMember =
+        _memberFromDto(snap['callerMember'] as Map<String, dynamic>);
+    final members = (snap['members'] as List? ?? const [])
+        .map((m) => _memberFromDto(m as Map<String, dynamic>))
+        .toList();
+    final balancesDto = snap['balances'] as Map<String, dynamic>;
+    final expenses = (snap['expenses'] as List? ?? const [])
+        .map((e) => _expenseFromDto(e as Map<String, dynamic>))
+        .toList();
+    final settlements = (snap['settlements'] as List? ?? const [])
+        .map((s) => _settlementFromDto(s as Map<String, dynamic>))
+        .toList();
+    final invites = (snap['invites'] as List? ?? const [])
+        .map((i) => _inviteFromDto(i as Map<String, dynamic>))
+        .toList();
+    final activities = (snap['activities'] as List? ?? const [])
+        .map((a) => _activityFromDto(a as Map<String, dynamic>))
+        .toList();
+
+    return _buildAndStoreDetail(
+      group: group,
+      callerMember: callerMember,
+      members: members,
+      balancesDto: balancesDto,
+      expenses: expenses,
+      settlements: settlements,
+      invites: invites,
+      activities: activities,
+      persist: persist,
+    );
+  }
+
   Future<GroupDetailData> _hydrateGroupDetail(
+    String groupId, {
+    bool persist = true,
+  }) async {
+    try {
+      final res = await _client.getJson('/api/v1/groups/$groupId/sync');
+      return _applySyncSnapshot(
+        res['data'] as Map<String, dynamic>,
+        persist: persist,
+      );
+    } on AppException catch (e) {
+      if (e.code != AppErrorCode.notFound) rethrow;
+    }
+
+    return _legacyHydrateGroupDetail(groupId, persist: persist);
+  }
+
+  Future<GroupDetailData> _legacyHydrateGroupDetail(
     String groupId, {
     bool persist = true,
   }) async {
@@ -104,52 +229,22 @@ class ApiGroupRepository implements GroupRepository {
         (results[4] as Map<String, dynamic>)['data'] as List? ?? const [];
     final activities = results[5] as List<GroupActivity>;
 
-    final group = _groupFromDto(detailDto['group'] as Map<String, dynamic>);
-    final callerMember =
-        _memberFromDto(detailDto['callerMember'] as Map<String, dynamic>);
-    final members = (detailDto['members'] as List? ?? const [])
-        .map((m) => _memberFromDto(m as Map<String, dynamic>))
-        .toList();
-    final membersById = {for (final m in members) m.id: m};
-
-    final balances = _balancesFromDto(balancesDto, membersById);
-    final rawPlan = balancesDto['settlementPlan'] as List? ?? const [];
-    final settlementPlan = <SettlementSuggestion>[];
-    for (final stepRaw in rawPlan) {
-      final step = stepRaw as Map<String, dynamic>;
-      final fromM = membersById[step['fromMemberId'] as String];
-      final toM = membersById[step['toMemberId'] as String];
-      if (fromM != null && toM != null) {
-        settlementPlan.add(
-          SettlementSuggestion(
-            fromMember: fromM,
-            toMember: toM,
-            amountPaise: (step['amountPaise'] as num).toInt(),
-          ),
-        );
-      }
-    }
-
-    final invites = rawInvites
-        .map((i) => _inviteFromDto(i as Map<String, dynamic>))
-        .toList();
-
-    final hydrated = GroupDetailData(
-      group: group,
-      callerMember: callerMember,
-      members: members,
+    return _buildAndStoreDetail(
+      group: _groupFromDto(detailDto['group'] as Map<String, dynamic>),
+      callerMember:
+          _memberFromDto(detailDto['callerMember'] as Map<String, dynamic>),
+      members: (detailDto['members'] as List? ?? const [])
+          .map((m) => _memberFromDto(m as Map<String, dynamic>))
+          .toList(),
+      balancesDto: balancesDto,
       expenses: expenses,
       settlements: settlements,
-      balances: balances,
-      settlementPlan: settlementPlan,
-      invites: invites,
+      invites: rawInvites
+          .map((i) => _inviteFromDto(i as Map<String, dynamic>))
+          .toList(),
       activities: activities,
+      persist: persist,
     );
-
-    _detailsByGroupId[groupId] = hydrated;
-    _upsertGroupListItemFromDetail(hydrated);
-    if (persist) _persistCache();
-    return hydrated;
   }
 
   Future<List<Expense>> _fetchAllExpenses(String groupId) async {

@@ -134,6 +134,12 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       }
     });
     _controller.forward();
+
+    // Wake up the backend (e.g. Render cold start) in background during the 5s splash.
+    Future.microtask(() {
+      if (!mounted) return;
+      ref.read(apiClientProvider)?.warmUp();
+    });
   }
 
   @override

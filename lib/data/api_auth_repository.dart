@@ -446,12 +446,23 @@ class ApiAuthRepository implements AuthRepository {
 
   Future<void> _hydrateUserAndSessions() async {
     try {
-      final meRes = await _client.getJson('/api/v1/me');
+      final sessionsFuture = _client
+          .getJson('/api/v1/me/sessions')
+          .then<Map<String, dynamic>?>((v) => v)
+          .catchError((_) => null);
+      final results = await Future.wait([
+        _client.getJson('/api/v1/me'),
+        sessionsFuture,
+      ]);
+      final meRes = results[0]!;
       final user = _userFromDto(meRes['data'] as Map<String, dynamic>);
       _currentUser = user;
       _shadowDb.syncOnlineUser(user);
       cache?.saveUser(user);
-      await _fetchSessions();
+      final sessionsRes = results[1];
+      if (sessionsRes != null) {
+        _applySessionsResponse(user.id, sessionsRes);
+      }
     } on AppException catch (e) {
       if (e.code == AppErrorCode.unauthenticated ||
           e.code == AppErrorCode.forbidden) {
@@ -468,6 +479,30 @@ class ApiAuthRepository implements AuthRepository {
     }
   }
 
+  void _applySessionsResponse(String userId, Map<String, dynamic> res) {
+    final list = res['data'] as List? ?? const [];
+    _sessions = list.map((raw) {
+      final json = raw as Map<String, dynamic>;
+      final ua = json['userAgent'] as String?;
+      final ip = json['ipAddress'] as String?;
+      final isCurrent = (json['isCurrent'] as bool?) ?? false;
+      final label = (ua != null && ua.trim().isNotEmpty)
+          ? ua.trim()
+          : (ip != null && ip.trim().isNotEmpty)
+              ? 'Device ($ip)'
+              : (isCurrent ? 'This device (Hisaab App)' : 'Signed-in device');
+      return AuthSessionInfo(
+        id: json['id'] as String,
+        userId: userId,
+        deviceLabel: label,
+        createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
+        lastActiveAt: DateTime.parse(json['updatedAt'] as String).toUtc(),
+        isCurrent: isCurrent,
+      );
+    }).toList();
+    cache?.saveSessions(userId, _sessions);
+  }
+
   Future<void> _fetchSessions() async {
     final user = _currentUser;
     if (user == null) {
@@ -476,27 +511,7 @@ class ApiAuthRepository implements AuthRepository {
     }
     try {
       final res = await _client.getJson('/api/v1/me/sessions');
-      final list = res['data'] as List? ?? const [];
-      _sessions = list.map((raw) {
-        final json = raw as Map<String, dynamic>;
-        final ua = json['userAgent'] as String?;
-        final ip = json['ipAddress'] as String?;
-        final isCurrent = (json['isCurrent'] as bool?) ?? false;
-        final label = (ua != null && ua.trim().isNotEmpty)
-            ? ua.trim()
-            : (ip != null && ip.trim().isNotEmpty)
-                ? 'Device ($ip)'
-                : (isCurrent ? 'This device (Hisaab App)' : 'Signed-in device');
-        return AuthSessionInfo(
-          id: json['id'] as String,
-          userId: user.id,
-          deviceLabel: label,
-          createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
-          lastActiveAt: DateTime.parse(json['updatedAt'] as String).toUtc(),
-          isCurrent: isCurrent,
-        );
-      }).toList();
-      cache?.saveSessions(user.id, _sessions);
+      _applySessionsResponse(user.id, res);
     } catch (_) {
       // Keep any cached sessions on transient fetch error unless empty.
     }

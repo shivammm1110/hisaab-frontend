@@ -37,6 +37,8 @@ class HisaabApiClient {
   String? _customBaseUrl;
   bool _verifiedCustomBaseUrl = false;
   String? _autoAndroidUrl;
+  DateTime? _lastWarmUpAt;
+  Future<void>? _warmUpInFlight;
 
   static Map<String, String> _loadStoredCookies(SharedPreferences? prefs) {
     final raw = prefs?.getString(_cookiesKey);
@@ -179,6 +181,36 @@ class HisaabApiClient {
     } catch (_) {
       return false;
     }
+  }
+
+  /// Sends a silent non-blocking `/api/v1/health` wake-up ping (debounced) so
+  /// cold-sleeping servers (e.g. Render free tier) boot while Splash/UI renders.
+  Future<void> warmUp() {
+    final inFlight = _warmUpInFlight;
+    if (inFlight != null) return inFlight;
+
+    final now = DateTime.now();
+    if (_lastWarmUpAt != null &&
+        now.difference(_lastWarmUpAt!) < const Duration(minutes: 2)) {
+      return Future.value();
+    }
+
+    _lastWarmUpAt = now;
+    final future = () async {
+      try {
+        final targetBase = await _resolveEffectiveBaseUrl();
+        await _probeHealth(
+          targetBase,
+          timeout: const Duration(seconds: 30),
+        );
+      } catch (_) {
+        // Best-effort warm-up only; normal requests handle errors explicitly.
+      } finally {
+        _warmUpInFlight = null;
+      }
+    }();
+    _warmUpInFlight = future;
+    return future;
   }
 
   Future<String?> _probeDefaultBaseUrl() async {

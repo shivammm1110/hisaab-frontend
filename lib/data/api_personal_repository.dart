@@ -51,33 +51,42 @@ class ApiPersonalRepository implements PersonalRepository {
       return;
     }
 
-    final catsRes = await _client.getJson(
-      '/api/v1/categories',
-      query: {'includeArchived': 'true'},
-    );
+    final initialResults = await Future.wait([
+      _client.getJson(
+        '/api/v1/categories',
+        query: {'includeArchived': 'true'},
+      ),
+      _client.getJson(
+        '/api/v1/personal/transactions',
+        query: {'limit': '100'},
+      ),
+    ]);
+
+    final catsRes = initialResults[0];
     final rawCats = catsRes['data'] as List? ?? const [];
     _categories = rawCats
         .map((c) => _categoryFromDto(c as Map<String, dynamic>, user.id))
         .toList();
 
     final loadedTxns = <PersonalTransaction>[];
-    String? cursor;
-    do {
-      final pageRes = await _client.getJson(
-        '/api/v1/personal/transactions',
-        query: {
-          'limit': '100',
-          'cursor': ?cursor,
-        },
-      );
+    var pageRes = initialResults[1];
+    while (true) {
       final data = pageRes['data'] as Map<String, dynamic>? ?? const {};
       final items = data['items'] as List? ?? const [];
       for (final raw in items) {
         loadedTxns.add(_txFromDto(raw as Map<String, dynamic>, user.id));
       }
       final meta = pageRes['meta'] as Map<String, dynamic>? ?? const {};
-      cursor = meta['nextCursor'] as String?;
-    } while (cursor != null);
+      final cursor = meta['nextCursor'] as String?;
+      if (cursor == null) break;
+      pageRes = await _client.getJson(
+        '/api/v1/personal/transactions',
+        query: {
+          'limit': '100',
+          'cursor': cursor,
+        },
+      );
+    }
 
     _transactions = loadedTxns;
     _persistCache();
