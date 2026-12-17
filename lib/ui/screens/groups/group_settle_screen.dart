@@ -45,6 +45,7 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
   Future<void> _respondSettlement(
     Settlement s, {
     required bool accept,
+    String? reason,
   }) async {
     if (_busySettlementIds.contains(s.id)) return;
     setState(() => _busySettlementIds.add(s.id));
@@ -59,6 +60,7 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
         await repo.rejectSettlement(
           groupId: widget.groupId,
           settlementId: s.id,
+          note: reason,
         );
       }
       await ref.read(notificationRepoProvider).refresh();
@@ -67,7 +69,7 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
         showAppMessage(
           context,
           accept
-              ? 'Settlement confirmed. Balances updated.'
+              ? 'Settlement accepted. Balances updated.'
               : 'Settlement request rejected.',
         );
       }
@@ -443,10 +445,30 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                                     SettlementStatusBadge(status: s.status),
                                   ],
                                 ),
-                                subtitle: Text(
-                                  '${CalendarDate.formatDisplay(s.settledOn)}${s.note.isNotEmpty ? ' · ${s.note}' : ''}',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
+                                subtitle: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${CalendarDate.formatDisplay(s.settledOn)}${s.note.isNotEmpty ? ' · ${s.note}' : ''}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    if (s.isRejected &&
+                                        (s.rejectionReason ?? '').isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 3),
+                                        child: Text(
+                                          'Reason: ${s.rejectionReason}',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall
+                                              ?.copyWith(
+                                                color: ext.negativeColor,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -527,37 +549,16 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                                     16,
                                     12,
                                   ),
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: [
-                                      FilledButton.icon(
-                                        onPressed: isBusy
-                                            ? null
-                                            : () => _respondSettlement(
-                                                  s,
-                                                  accept: true,
-                                                ),
-                                        icon: const Icon(
-                                          Icons.check_rounded,
-                                          size: 17,
-                                        ),
-                                        label: const Text('Confirm Settlement'),
-                                      ),
-                                      OutlinedButton.icon(
-                                        onPressed: isBusy
-                                            ? null
-                                            : () => _respondSettlement(
-                                                  s,
-                                                  accept: false,
-                                                ),
-                                        icon: const Icon(
-                                          Icons.close_rounded,
-                                          size: 17,
-                                        ),
-                                        label: const Text('Reject Settlement'),
-                                      ),
-                                    ],
+                                  child: SettlementDecisionActions(
+                                    settlementId: s.id,
+                                    isBusy: isBusy,
+                                    onAccept: () =>
+                                        _respondSettlement(s, accept: true),
+                                    onReject: (reason) => _respondSettlement(
+                                      s,
+                                      accept: false,
+                                      reason: reason,
+                                    ),
                                   ),
                                 ),
                             ],

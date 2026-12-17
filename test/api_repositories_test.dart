@@ -1830,12 +1830,48 @@ APP_ENV=staging
                       {'memberId': 'gm_dir_1', 'owedPaise': 45000},
                       {'memberId': 'gm_dir_2', 'owedPaise': 45000},
                     ],
+                    'editCount': 1,
+                    'editHistory': [
+                      {
+                        'version': 2,
+                        'editedByMemberId': 'gm_dir_2',
+                        'editedByName': 'Ananya Sharma',
+                        'editedAt': '2026-12-17T10:35:00.000Z',
+                        'changes': [
+                          {
+                            'field': 'title',
+                            'label': 'Title',
+                            'fromValue': 'Movie tickets',
+                            'toValue': 'Movie tickets & snacks',
+                          },
+                        ],
+                      },
+                    ],
                     'createdAt': '2026-12-17T10:30:00.000Z',
-                    'updatedAt': '2026-12-17T10:30:00.000Z',
+                    'updatedAt': '2026-12-17T10:35:00.000Z',
                     'deletedAt': null,
                   },
                 ],
-                'settlements': [],
+                'settlements': [
+                  {
+                    'id': 'stl_dir_1',
+                    'groupId': 'grp_dir_1',
+                    'fromMemberId': 'gm_dir_2',
+                    'toMemberId': 'gm_dir_1',
+                    'amountPaise': 45000,
+                    'note': 'UPI',
+                    'rejectionReason': 'Wrong screenshot',
+                    'settledOn': '2026-12-17',
+                    'status': 'rejected',
+                    'requestedByMemberId': 'gm_dir_2',
+                    'respondedByMemberId': 'gm_dir_1',
+                    'respondedAt': '2026-12-17T10:40:00.000Z',
+                    'createdById': 'gm_dir_2',
+                    'createdAt': '2026-12-17T10:38:00.000Z',
+                    'updatedAt': '2026-12-17T10:40:00.000Z',
+                    'deletedAt': null,
+                  },
+                ],
                 'invites': [],
                 'activities': [],
               },
@@ -1885,6 +1921,13 @@ APP_ENV=staging
       );
       expect(directItems.first.callerNetPaise, 45000);
       expect(groupRepo.listGroups(kind: GroupKind.group), isEmpty);
+
+      final hydrated = groupRepo.getGroupDetail('grp_dir_1');
+      expect(hydrated.isOneToOne, isTrue);
+      expect(hydrated.expenses.first.editCount, 1);
+      expect(hydrated.expenses.first.editHistory.first.editedByName, 'Ananya Sharma');
+      expect(hydrated.expenses.first.editHistory.first.changes.first.toValue, 'Movie tickets & snacks');
+      expect(hydrated.settlements.first.rejectionReason, 'Wrong screenshot');
     });
   });
 }

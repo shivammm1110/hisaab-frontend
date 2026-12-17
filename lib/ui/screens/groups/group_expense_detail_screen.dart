@@ -46,7 +46,11 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
 
     final memberById = {for (final m in detail.members) m.id: m};
     final cat = categories[expense.categoryId];
-    final canEditOrDelete = !detail.group.isArchived &&
+    final canEdit = !detail.group.isArchived &&
+        (detail.isOneToOne ||
+            detail.callerMember.role != MemberRole.member ||
+            expense.createdById == detail.callerMember.id);
+    final canDelete = !detail.group.isArchived &&
         (detail.callerMember.role != MemberRole.member ||
             expense.createdById == detail.callerMember.id);
 
@@ -66,7 +70,7 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
         ),
         title: const Text('Expense detail'),
         actions: [
-          if (canEditOrDelete) ...[
+          if (canEdit)
             IconButton(
               tooltip: 'Edit expense',
               onPressed: () => context.push(
@@ -74,6 +78,7 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
               ),
               icon: const Icon(Icons.edit_outlined),
             ),
+          if (canDelete)
             IconButton(
               tooltip: 'Delete expense',
               onPressed: () async {
@@ -117,7 +122,6 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
               },
               icon: Icon(Icons.delete_outline_rounded, color: ext.negativeColor),
             ),
-          ],
         ],
       ),
       body: ListView(
@@ -277,6 +281,136 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
+          if (expense.editCount > 0 || expense.editHistory.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Text(
+                  'Edit history',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(width: 8),
+                PillBadge(
+                  label:
+                      '${expense.editCount} ${expense.editCount == 1 ? 'edit' : 'edits'}',
+                ),
+              ],
+            ),
+            if (expense.editorEditCounts.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final ec in expense.editorEditCounts)
+                    PillBadge(
+                      label:
+                          '${ec.name} · ${ec.count} ${ec.count == 1 ? 'time' : 'times'}',
+                      backgroundColor: ext.softSurface,
+                      textColor: ext.mutedText,
+                      icon: Icons.edit_outlined,
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 10),
+            for (final entry in expense.editHistory.reversed) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SoftCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          MemberAvatar(
+                            initials:
+                                memberById[entry.editedByMemberId]?.initials ??
+                                    (entry.editedByName.isNotEmpty
+                                        ? entry.editedByName[0].toUpperCase()
+                                        : '?'),
+                            size: 30,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Edited by ${entry.editedByName}',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                                Text(
+                                  CalendarDate.formatTimestamp(entry.editedAt),
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                          PillBadge(
+                            label: 'v${entry.version}',
+                            backgroundColor: ext.softSurface,
+                            textColor: ext.mutedText,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      for (final ch in entry.changes)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: 96,
+                                child: Text(
+                                  ch.label,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                    children: [
+                                      TextSpan(
+                                        text: ch.fromValue,
+                                        style: TextStyle(
+                                          color: ext.mutedText,
+                                          decoration:
+                                              TextDecoration.lineThrough,
+                                        ),
+                                      ),
+                                      const TextSpan(text: '  →  '),
+                                      TextSpan(
+                                        text: ch.toValue,
+                                        style: TextStyle(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurface,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
         ],
       ),
     );

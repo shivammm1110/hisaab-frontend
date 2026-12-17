@@ -366,7 +366,7 @@ class _GroupExpenseRow extends StatelessWidget {
         style: Theme.of(context).textTheme.titleMedium,
       ),
       subtitle: Text(
-        '$payerSummary · ${expense.splitType.label}',
+        '$payerSummary · ${expense.splitType.label}${expense.editCount > 0 ? ' · Edited ${expense.editCount}×' : ''}',
         style: Theme.of(context).textTheme.bodySmall,
       ),
       trailing: Column(

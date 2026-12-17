@@ -25,6 +25,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
   Future<void> _respondSettlement(
     Settlement s, {
     required bool accept,
+    String? reason,
   }) async {
     if (_busySettlementIds.contains(s.id)) return;
     setState(() => _busySettlementIds.add(s.id));
@@ -39,6 +40,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
         await repo.rejectSettlement(
           groupId: widget.groupId,
           settlementId: s.id,
+          note: reason,
         );
       }
       await ref.read(notificationRepoProvider).refresh();
@@ -47,7 +49,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
         showAppMessage(
           context,
           accept
-              ? 'Settlement confirmed. Balances updated.'
+              ? 'Settlement accepted. Balances updated.'
               : 'Settlement request rejected.',
         );
       }
@@ -122,27 +124,16 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            FilledButton.icon(
-                              onPressed: _busySettlementIds.contains(s.id) ||
-                                      detail.group.isArchived
-                                  ? null
-                                  : () => _respondSettlement(s, accept: true),
-                              icon: const Icon(Icons.check_rounded, size: 18),
-                              label: const Text('Confirm Settlement'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _busySettlementIds.contains(s.id) ||
-                                      detail.group.isArchived
-                                  ? null
-                                  : () => _respondSettlement(s, accept: false),
-                              icon: const Icon(Icons.close_rounded, size: 18),
-                              label: const Text('Reject'),
-                            ),
-                          ],
+                        SettlementDecisionActions(
+                          settlementId: s.id,
+                          isBusy: _busySettlementIds.contains(s.id) ||
+                              detail.group.isArchived,
+                          onAccept: () => _respondSettlement(s, accept: true),
+                          onReject: (reason) => _respondSettlement(
+                            s,
+                            accept: false,
+                            reason: reason,
+                          ),
                         ),
                       ],
                     ),
@@ -283,33 +274,19 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                   if (canConfirmAsRecipient) {
                                     final isBusy = _busySettlementIds
                                         .contains(existingPending.id);
-                                    return Wrap(
-                                      spacing: 8,
-                                      runSpacing: 8,
-                                      children: [
-                                        FilledButton.tonalIcon(
-                                          onPressed: isBusy
-                                              ? null
-                                              : () => _respondSettlement(
-                                                    existingPending,
-                                                    accept: true,
-                                                  ),
-                                          icon: const Icon(
-                                            Icons.check_rounded,
-                                            size: 18,
-                                          ),
-                                          label: const Text('Confirm Settlement'),
-                                        ),
-                                        OutlinedButton(
-                                          onPressed: isBusy
-                                              ? null
-                                              : () => _respondSettlement(
-                                                    existingPending,
-                                                    accept: false,
-                                                  ),
-                                          child: const Text('Reject'),
-                                        ),
-                                      ],
+                                    return SettlementDecisionActions(
+                                      settlementId: existingPending.id,
+                                      compact: true,
+                                      isBusy: isBusy,
+                                      onAccept: () => _respondSettlement(
+                                        existingPending,
+                                        accept: true,
+                                      ),
+                                      onReject: (reason) => _respondSettlement(
+                                        existingPending,
+                                        accept: false,
+                                        reason: reason,
+                                      ),
                                     );
                                   }
                                   return PillBadge(

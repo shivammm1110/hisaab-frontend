@@ -31,7 +31,6 @@ class LocalGroupRepository implements GroupRepository {
     for (final g in _db.groups) {
       if (g.isDeleted) continue;
       if (status != null && g.status != status) continue;
-      if (kind != null && g.kind != kind) continue;
 
       GroupMember? caller;
       final groupMembers = <GroupMember>[];
@@ -92,6 +91,9 @@ class LocalGroupRepository implements GroupRepository {
         latestExpenseTitle: latestExpenseTitle,
         latestActivityAt: latestActivityAt,
       );
+
+      if (kind == GroupKind.direct && !item.isOneToOne) continue;
+      if (kind == GroupKind.group && item.isOneToOne) continue;
 
       if (q.isNotEmpty) {
         final inTitle = item.displayTitle.toLowerCase().contains(q) ||
@@ -1446,8 +1448,16 @@ class LocalGroupRepository implements GroupRepository {
         throw AppException(AppErrorCode.notFound, 'Expense not found.');
       }
       final existing = _db.expenses[idx];
+      final groupMembersAll = _db.groupMembers
+          .where((m) => m.groupId == groupId)
+          .toList();
+      final activeMembers = SplitCalculator.orderMembers(
+        groupMembersAll.where((m) => m.isActive),
+      );
+      final isOneToOne = access.group.isDirect || activeMembers.length == 2;
 
-      if (access.member.role == MemberRole.member &&
+      if (!isOneToOne &&
+          access.member.role == MemberRole.member &&
           existing.createdById != access.member.id) {
         throw AppException(
           AppErrorCode.forbidden,
@@ -1462,9 +1472,6 @@ class LocalGroupRepository implements GroupRepository {
         );
       }
 
-      final activeMembers = SplitCalculator.orderMembers(
-        _db.groupMembers.where((m) => m.groupId == groupId && m.isActive),
-      );
       final validMemberIds = activeMembers.map((m) => m.id).toSet();
 
       final validatedPayers = SplitCalculator.validatePayers(
@@ -1479,39 +1486,178 @@ class LocalGroupRepository implements GroupRepository {
         orderedGroupMembers: activeMembers,
       );
 
+      final cleanNote = note.trim();
+      final memberNames = {
+        for (final m in groupMembersAll) m.id: m.displayName,
+      };
+      String catName(String catId) =>
+          _db.categories
+              .where((c) => c.id == catId)
+              .map((c) => c.name)
+              .firstOrNull ??
+          catId;
+      String formatPayers(List<ExpensePayer> list) {
+        final sorted = List<ExpensePayer>.from(list)
+          ..sort((a, b) => a.memberId.compareTo(b.memberId));
+        return sorted
+            .map(
+              (p) =>
+                  '${memberNames[p.memberId] ?? 'Member'} ${Money.formatInr(p.paidPaise)}',
+            )
+            .join(', ');
+      }
+
+      String formatSplits(List<ExpenseSplit> list) {
+        final sorted = List<ExpenseSplit>.from(list)
+          ..sort((a, b) => a.memberId.compareTo(b.memberId));
+        return sorted
+            .map(
+              (s) =>
+                  '${memberNames[s.memberId] ?? 'Member'} ${Money.formatInr(s.owedPaise)}',
+            )
+            .join(', ');
+      }
+
+      final changes = <ExpenseFieldChange>[];
+      if (existing.title != cleanTitle) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'title',
+            label: 'Title',
+            fromValue: existing.title,
+            toValue: cleanTitle,
+          ),
+        );
+      }
+      if (existing.totalPaise != totalPaise) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'totalPaise',
+            label: 'Amount',
+            fromValue: Money.formatInr(existing.totalPaise),
+            toValue: Money.formatInr(totalPaise),
+          ),
+        );
+      }
+      if (existing.splitType != splitType) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'splitType',
+            label: 'Split mode',
+            fromValue: existing.splitType.label,
+            toValue: splitType.label,
+          ),
+        );
+      }
+      if (existing.categoryId != categoryId) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'categoryId',
+            label: 'Category',
+            fromValue: catName(existing.categoryId),
+            toValue: catName(categoryId),
+          ),
+        );
+      }
+      if (existing.expenseDate != expenseDate) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'expenseDate',
+            label: 'Date',
+            fromValue: existing.expenseDate,
+            toValue: expenseDate,
+          ),
+        );
+      }
+      if (existing.note != cleanNote) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'note',
+            label: 'Note',
+            fromValue: existing.note.isNotEmpty ? existing.note : 'None',
+            toValue: cleanNote.isNotEmpty ? cleanNote : 'None',
+          ),
+        );
+      }
+      final prevPayersStr = formatPayers(existing.payers);
+      final nextPayersStr = formatPayers(validatedPayers);
+      if (prevPayersStr != nextPayersStr) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'payers',
+            label: 'Paid by',
+            fromValue: prevPayersStr,
+            toValue: nextPayersStr,
+          ),
+        );
+      }
+      final prevSplitsStr = formatSplits(existing.splits);
+      final nextSplitsStr = formatSplits(computedSplits);
+      if (prevSplitsStr != nextSplitsStr) {
+        changes.add(
+          ExpenseFieldChange(
+            field: 'splits',
+            label: 'Split breakdown',
+            fromValue: prevSplitsStr,
+            toValue: nextSplitsStr,
+          ),
+        );
+      }
+
       final now = DateTime.now().toUtc();
+      final nextHistory = List<ExpenseEditEntry>.from(existing.editHistory);
+      if (changes.isNotEmpty) {
+        nextHistory.add(
+          ExpenseEditEntry(
+            version: existing.version + 1,
+            editedByMemberId: access.member.id,
+            editedByName: access.member.displayName,
+            editedAt: now,
+            changes: changes,
+          ),
+        );
+      }
       final updated = existing.copyWith(
         title: cleanTitle,
         totalPaise: totalPaise,
         splitType: splitType,
         categoryId: categoryId,
         expenseDate: expenseDate,
-        note: note.trim(),
+        note: cleanNote,
         updatedById: access.member.id,
         version: existing.version + 1,
         payers: validatedPayers,
         splits: computedSplits,
+        editHistory: nextHistory,
         updatedAt: now,
       );
       _db.expenses[idx] = updated;
       _touchGroup(groupId, now);
+      final changesText = changes
+          .take(3)
+          .map((c) => '${c.label}: ${c.fromValue} → ${c.toValue}')
+          .join(', ');
       _appendActivity(
         groupId: groupId,
         actorMemberId: access.member.id,
         action: GroupActivityAction.expenseUpdated,
         entityType: 'expense',
         entityId: updated.id,
-        summary:
-            '${access.member.displayName} updated $cleanTitle · ${Money.formatInr(totalPaise)}',
+        summary: changesText.isNotEmpty
+            ? '${access.member.displayName} updated $cleanTitle · $changesText'
+            : '${access.member.displayName} updated $cleanTitle · ${Money.formatInr(totalPaise)}',
         now: now,
       );
       _notifyAffectedMembers(
         groupId: groupId,
         actorUserId: access.member.userId!,
         type: NotificationType.expenseUpdated,
-        title: 'Expense updated in ${access.group.name}',
-        body:
-            '${access.member.displayName} updated "$cleanTitle" (${Money.formatInr(totalPaise)})',
+        title: isOneToOne
+            ? '1-to-1 expense updated by ${access.member.displayName}'
+            : 'Expense updated in ${access.group.name}',
+        body: changesText.isNotEmpty
+            ? '${access.member.displayName} edited "$cleanTitle" (${nextHistory.length}×): $changesText'
+            : '${access.member.displayName} updated "$cleanTitle" (${Money.formatInr(totalPaise)})',
         entityType: 'expense',
         entityId: updated.id,
         now: now,
@@ -1961,8 +2107,11 @@ class LocalGroupRepository implements GroupRepository {
       }
 
       final now = DateTime.now().toUtc();
+      final isCompleted = nextStatus == SettlementStatus.completed;
+      final cleanNote = note?.trim() ?? '';
       final updated = existing.copyWith(
         status: nextStatus,
+        rejectionReason: !isCompleted && cleanNote.isNotEmpty ? cleanNote : null,
         respondedByMemberId: access.member.id,
         respondedAt: now,
         updatedAt: now,
@@ -1970,8 +2119,6 @@ class LocalGroupRepository implements GroupRepository {
       _db.settlements[idx] = updated;
       _touchGroup(groupId, now);
 
-      final isCompleted = nextStatus == SettlementStatus.completed;
-      final cleanNote = note?.trim() ?? '';
       final meta = <String, dynamic>{
         'settlementId': updated.id,
         'groupId': groupId,
@@ -1991,6 +2138,8 @@ class LocalGroupRepository implements GroupRepository {
         'respondedByMemberId': access.member.id,
         'respondedByName': access.member.displayName,
         'settledOn': updated.settledOn,
+        'rejectionReason':
+            !isCompleted && cleanNote.isNotEmpty ? cleanNote : null,
         'note': !isCompleted && cleanNote.isNotEmpty ? cleanNote : updated.note,
       };
 
@@ -2014,7 +2163,7 @@ class LocalGroupRepository implements GroupRepository {
         entityId: updated.id,
         summary: isCompleted
             ? '${fromMember.displayName} paid ${Money.formatInr(updated.amountPaise)} to ${toMember.displayName} (Confirmed)'
-            : '${toMember.displayName} rejected ${fromMember.displayName}\'s ${Money.formatInr(updated.amountPaise)} settlement request',
+            : '${toMember.displayName} rejected ${fromMember.displayName}\'s ${Money.formatInr(updated.amountPaise)} settlement request${cleanNote.isNotEmpty ? ' · Reason: $cleanNote' : ''}',
         metadata: meta,
         now: now,
       );
@@ -2039,7 +2188,7 @@ class LocalGroupRepository implements GroupRepository {
                     : 'Settlement rejected in ${access.group.name}',
             body: isCompleted
                 ? '${toMember.displayName} confirmed your settlement request of ${Money.formatInr(updated.amountPaise)} $contextText.'
-                : '${toMember.displayName} rejected your settlement request of ${Money.formatInr(updated.amountPaise)} $contextText.${cleanNote.isNotEmpty ? ' Note: $cleanNote' : ''}',
+                : '${toMember.displayName} rejected your settlement request of ${Money.formatInr(updated.amountPaise)} $contextText.${cleanNote.isNotEmpty ? ' Reason: $cleanNote' : ''}',
             groupId: groupId,
             entityType: 'settlement',
             entityId: updated.id,

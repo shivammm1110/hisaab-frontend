@@ -367,7 +367,7 @@ void main() {
         idempotencyKey: 'widget-stl-1',
       );
 
-      // 1. Verify Person A (sender) sees NO confirmation actions on Balances or Settle screens
+      // 1. Verify Person A (sender) sees NO Accept/Reject actions on Balances or Settle screens
       await tester.pumpWidget(
         ProviderScope(
           overrides: [databaseProvider.overrideWithValue(ctx.db)],
@@ -378,7 +378,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Confirm Settlement'), findsNothing);
+      expect(find.text('Accept'), findsNothing);
+      expect(find.text('Reject'), findsNothing);
       expect(find.text('Confirmation requests for you'), findsNothing);
       expect(find.textContaining('Pending Person B'), findsOneWidget);
 
@@ -392,8 +393,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Confirm Settlement'), findsNothing);
-      expect(find.text('Reject Settlement'), findsNothing);
+      expect(find.text('Accept'), findsNothing);
+      expect(find.text('Reject'), findsNothing);
       await tester.scrollUntilVisible(
         find.textContaining('Waiting for Person B to confirm'),
         250,
@@ -405,7 +406,8 @@ void main() {
         findsOneWidget,
       );
 
-      // 2. Sign in as Person B (recipient) & verify NotificationsScreen shows Confirm/Reject and confirms cleanly
+      // 2. Sign in as Person B (recipient) -> verify only Accept & Reject initially,
+      //    tapping Reject reveals "Reason for rejection", and rejecting saves reason
       await ctx.authRepo.login(email: ctx.personBEmail, password: password);
       await tester.pumpWidget(
         ProviderScope(
@@ -418,13 +420,68 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Confirm Settlement'), findsOneWidget);
-      expect(find.text('Reject Settlement'), findsOneWidget);
+      expect(find.text('Accept'), findsOneWidget);
+      expect(find.text('Reject'), findsOneWidget);
+      expect(find.text('Reason for rejection'), findsNothing);
 
-      await tester.tap(find.text('Confirm Settlement'));
+      await tester.tap(find.text('Reject'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reason for rejection'), findsOneWidget);
+
+      await tester.enterText(
+        find.byType(TextField).first,
+        'UPI ID did not match',
+      );
+      await tester.tap(find.text('Confirm reject'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Confirm Settlement'), findsNothing);
+      final rejectedStl = ctx.groupRepo.getGroupDetail(ctx.groupId).settlements.first;
+      expect(rejectedStl.status, SettlementStatus.rejected);
+      expect(rejectedStl.rejectionReason, 'UPI ID did not match');
+      expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 100000);
+
+      // Person A sees the rejection notification with the exact rejection reason, then resends
+      await ctx.authRepo.login(email: ctx.personAEmail, password: password);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [databaseProvider.overrideWithValue(ctx.db)],
+          child: MaterialApp(
+            theme: HisaabTheme.light(),
+            home: const NotificationsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('UPI ID did not match'), findsWidgets);
+
+      await ctx.groupRepo.recordSettlement(
+        groupId: ctx.groupId,
+        fromMemberId: ctx.memberAId,
+        toMemberId: ctx.memberBId,
+        amountPaise: 100000,
+        settledOn: CalendarDate.today(),
+        idempotencyKey: 'widget-stl-2',
+      );
+
+      // Person B accepts the second settlement request via "Accept"
+      await ctx.authRepo.login(email: ctx.personBEmail, password: password);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [databaseProvider.overrideWithValue(ctx.db)],
+          child: MaterialApp(
+            theme: HisaabTheme.light(),
+            home: const NotificationsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Accept'), findsOneWidget);
+      expect(find.text('Reject'), findsOneWidget);
+      await tester.tap(find.text('Accept'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Accept'), findsNothing);
       expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 0);
 
       // 3. Pump DashboardScreen for Person B -> reflects ₹1,000 Total Income & ₹2,000 Total Expenses

@@ -11,9 +11,11 @@ import 'package:hisaab/data/local_group_repository.dart';
 import 'package:hisaab/data/local_notification_repository.dart';
 import 'package:hisaab/data/local_personal_repository.dart';
 import 'package:hisaab/data/repositories.dart';
+import 'package:hisaab/data/seed_data.dart';
 import 'package:hisaab/domain/models.dart';
 import 'package:hisaab/domain/split_calculator.dart';
 import 'package:hisaab/state/providers.dart';
+import 'package:hisaab/ui/screens/groups/group_expense_detail_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expense_form_screen.dart';
 
 void main() {
@@ -698,18 +700,20 @@ void main() {
       findsOneWidget,
     );
 
-    // Filter to One-to-One only -> Groups hidden
+    // Filter to One-to-One only -> includes direct splits AND 2-member groups; 3+ groups hidden
     await tester.tap(find.byKey(const Key('shared_filter_direct')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull, reason: 'after filter direct');
     expect(find.text('Asha Patel'), findsOneWidget);
+    expect(find.text('Flat 402 · Indiranagar'), findsOneWidget);
     expect(find.text('Goa Beach Trip'), findsNothing);
 
-    // Filter to Groups only -> One-to-One hidden
+    // Filter to Groups only -> 1-to-1 splits & 2-member groups hidden; 3+ groups shown
     await tester.tap(find.byKey(const Key('shared_filter_groups')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull, reason: 'after filter groups');
     expect(find.text('Asha Patel'), findsNothing);
+    expect(find.text('Flat 402 · Indiranagar'), findsNothing);
     expect(find.text('Goa Beach Trip'), findsOneWidget);
 
     // Back to All + search by expense title & friend name
@@ -767,6 +771,106 @@ void main() {
     expect(find.text('Members'), findsNothing);
     expect(find.text('Invite'), findsNothing);
     expect(find.text('Settings'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('1-to-1 expense edit by non-creator tracks who, what changed, and edit count',
+      (WidgetTester tester) async {
+    final db = LocalHisaabDatabase.inMemory(seedDemo: true);
+    final authRepo = LocalAuthRepository(db);
+    final groupRepo = LocalGroupRepository(db);
+
+    // Sign in as Asha (non-creator member of 1-to-1 split grp_direct_asha)
+    await authRepo.login(
+      email: 'asha@hisaab.in',
+      password: SeedData.demoPassword,
+    );
+    final detail = groupRepo.getGroupDetail('grp_direct_asha');
+    final original = detail.expenses.first;
+    expect(original.title, 'Dinner at Spice Route');
+
+    final editedOnce = await groupRepo.updateExpense(
+      groupId: 'grp_direct_asha',
+      expenseId: original.id,
+      expectedVersion: original.version,
+      title: 'Dinner & Coffee',
+      totalPaise: 140000,
+      splitType: original.splitType,
+      categoryId: original.categoryId,
+      expenseDate: original.expenseDate,
+      note: original.note,
+      payers: [ExpensePayer(memberId: original.payers.first.memberId, paidPaise: 140000)],
+      splitInputs: original.splits
+          .map((s) => SplitParticipantInput(memberId: s.memberId))
+          .toList(),
+    );
+
+    await groupRepo.updateExpense(
+      groupId: 'grp_direct_asha',
+      expenseId: original.id,
+      expectedVersion: editedOnce.version,
+      title: editedOnce.title,
+      totalPaise: editedOnce.totalPaise,
+      splitType: editedOnce.splitType,
+      categoryId: editedOnce.categoryId,
+      expenseDate: editedOnce.expenseDate,
+      note: 'Updated after coffee',
+      payers: editedOnce.payers,
+      splitInputs: editedOnce.splits
+          .map((s) => SplitParticipantInput(memberId: s.memberId))
+          .toList(),
+    );
+
+    final updatedDetail = groupRepo.getGroupDetail('grp_direct_asha');
+    final refreshedExpense = updatedDetail.expenses.firstWhere((e) => e.id == original.id);
+    expect(refreshedExpense.editCount, 2);
+    expect(refreshedExpense.editorEditCounts.first.name, 'Asha Patel');
+    expect(refreshedExpense.editorEditCounts.first.count, 2);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          theme: HisaabTheme.light(),
+          home: GroupExpenseDetailScreen(
+            groupId: 'grp_direct_asha',
+            expenseId: original.id,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Edit expense'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Edit history'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Edit history'), findsOneWidget);
+    expect(find.text('2 edits'), findsOneWidget);
+    expect(find.text('Asha Patel · 2 times'), findsOneWidget);
+    expect(find.text('Edited by Asha Patel'), findsNWidgets(2));
+    await tester.scrollUntilVisible(
+      find.textContaining('Updated after coffee', findRichText: true),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(
+      find.textContaining('Updated after coffee', findRichText: true),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(
+      find.textContaining('Dinner & Coffee', findRichText: true),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(
+      find.textContaining('Dinner & Coffee', findRichText: true),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

@@ -23,6 +23,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   Future<void> _respondToSettlementRequest(
     NotificationItem n, {
     required bool confirm,
+    String? reason,
   }) async {
     final groupId = n.groupId;
     final settlementId =
@@ -42,6 +43,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         await groupRepo.rejectSettlement(
           groupId: groupId,
           settlementId: settlementId,
+          note: reason,
         );
       }
       await ref.read(notificationRepoProvider).refresh();
@@ -50,7 +52,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         showAppMessage(
           context,
           confirm
-              ? 'Settlement confirmed. Balances and totals updated.'
+              ? 'Settlement accepted. Balances and totals updated.'
               : 'Settlement request rejected.',
         );
       }
@@ -220,21 +222,24 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                           grouped[day]![i],
                           confirm: true,
                         ),
-                        onReject: () => _respondToSettlementRequest(
+                        onReject: (reason) => _respondToSettlementRequest(
                           grouped[day]![i],
                           confirm: false,
+                          reason: reason,
                         ),
-                        onTap: () async {
-                          final n = grouped[day]![i];
-                          try {
-                            await repo.deleteNotification(n.id);
-                            ref.read(dataRevisionProvider.notifier).bump();
-                          } catch (e) {
-                            if (context.mounted) showAppError(context, e);
-                          }
-                          if (!context.mounted) return;
-                          _deepLink(context, n);
-                        },
+                        onTap: _isPendingSettlementForUser(grouped[day]![i])
+                            ? null
+                            : () async {
+                                final n = grouped[day]![i];
+                                try {
+                                  await repo.deleteNotification(n.id);
+                                  ref.read(dataRevisionProvider.notifier).bump();
+                                } catch (e) {
+                                  if (context.mounted) showAppError(context, e);
+                                }
+                                if (!context.mounted) return;
+                                _deepLink(context, n);
+                              },
                       ),
                     ],
                   ],
@@ -279,9 +284,9 @@ class _NotificationRow extends StatelessWidget {
   final SettlementStatus? settlementStatus;
   final bool canRespond;
   final bool isBusy;
-  final VoidCallback onConfirm;
-  final VoidCallback onReject;
-  final VoidCallback onTap;
+  final Future<void> Function() onConfirm;
+  final Future<void> Function(String reason) onReject;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -300,6 +305,9 @@ class _NotificationRow extends StatelessWidget {
     final payerName = meta?['payerName'] as String?;
     final receiverName = meta?['receiverName'] as String?;
     final groupName = meta?['groupName'] as String?;
+    final rejectionReason = meta?['rejectionReason'] as String?;
+    final settlementId =
+        meta?['settlementId'] as String? ?? item.entityId ?? item.id;
 
     return InkWell(
       onTap: onTap,
@@ -404,23 +412,36 @@ class _NotificationRow extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (item.type == NotificationType.settlementRejected &&
+                      rejectionReason != null &&
+                      rejectionReason.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.hisaab.negativeSurface,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        'Rejection reason: ${rejectionReason.trim()}',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: context.hisaab.negativeColor,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ),
+                  ],
                   if (canRespond) ...[
                     const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: isBusy ? null : onConfirm,
-                          icon: const Icon(Icons.check_rounded, size: 17),
-                          label: const Text('Confirm Settlement'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: isBusy ? null : onReject,
-                          icon: const Icon(Icons.close_rounded, size: 17),
-                          label: const Text('Reject Settlement'),
-                        ),
-                      ],
+                    SettlementDecisionActions(
+                      settlementId: settlementId,
+                      isBusy: isBusy,
+                      onAccept: onConfirm,
+                      onReject: onReject,
                     ),
                   ],
                 ],

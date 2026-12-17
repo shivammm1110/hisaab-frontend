@@ -186,8 +186,8 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
         .watch(groupRepoProvider)
         .listGroups(status: _status, search: _searchCtrl.text);
 
-    final directItems = allItems.where((g) => g.group.isDirect).toList();
-    final groupItems = allItems.where((g) => !g.group.isDirect).toList();
+    final directItems = allItems.where((g) => g.isOneToOne).toList();
+    final groupItems = allItems.where((g) => !g.isOneToOne).toList();
 
     final showDirectSection = _filter == _SharedFilter.direct ||
         (_filter == _SharedFilter.all && directItems.isNotEmpty);
@@ -328,6 +328,14 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
                       item: directItems[idx],
                       onTap: () =>
                           context.go('/groups/${directItems[idx].group.id}'),
+                      onOpenSettings: () => context
+                          .go('/groups/${directItems[idx].group.id}/settings'),
+                      onDelete: () => confirmAndDeleteGroup(
+                        context,
+                        ref,
+                        groupId: directItems[idx].group.id,
+                        groupName: directItems[idx].group.name,
+                      ),
                     ),
                   ),
                 ),
@@ -536,19 +544,30 @@ class _SectionHeader extends StatelessWidget {
 }
 
 class _DirectSplitCard extends StatelessWidget {
-  const _DirectSplitCard({required this.item, required this.onTap});
+  const _DirectSplitCard({
+    required this.item,
+    required this.onTap,
+    required this.onOpenSettings,
+    required this.onDelete,
+  });
 
   final GroupListItem item;
   final VoidCallback onTap;
+  final VoidCallback onOpenSettings;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
     final primary = Theme.of(context).colorScheme.primary;
     final secondary = Theme.of(context).colorScheme.secondary;
     final ext = context.hisaab;
+    final isPureDirect = item.group.isDirect;
+    final peerPrefix = !isPureDirect && item.peerMember != null
+        ? '${item.peerMember!.displayName} · '
+        : '';
     final subtitleText = item.latestExpenseTitle != null
-        ? '${item.latestExpenseTitle} · Total ${Money.formatInr(item.totalSpentPaise)}'
-        : 'No expenses yet · Total ${Money.formatInr(item.totalSpentPaise)}';
+        ? '$peerPrefix${item.latestExpenseTitle} · Total ${Money.formatInr(item.totalSpentPaise)}'
+        : '${peerPrefix}No expenses yet · Total ${Money.formatInr(item.totalSpentPaise)}';
 
     return SoftCard(
       onTap: onTap,
@@ -562,14 +581,19 @@ class _DirectSplitCard extends StatelessWidget {
               color: secondary,
               borderRadius: BorderRadius.circular(17),
             ),
-            child: Text(
-              item.peerInitials,
-              style: TextStyle(
-                color: primary,
-                fontWeight: FontWeight.w700,
-                fontSize: 17,
-              ),
-            ),
+            child: isPureDirect
+                ? Text(
+                    item.peerInitials,
+                    style: TextStyle(
+                      color: primary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 17,
+                    ),
+                  )
+                : Text(
+                    item.group.emoji,
+                    style: const TextStyle(fontSize: 27),
+                  ),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -613,7 +637,29 @@ class _DirectSplitCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.chevron_right_rounded, color: ext.mutedText),
+          if (!isPureDirect && item.callerMember.role == MemberRole.owner)
+            PopupMenuButton<String>(
+              tooltip: 'Owner actions',
+              onSelected: (action) {
+                if (action == 'settings') {
+                  onOpenSettings();
+                } else if (action == 'delete') {
+                  onDelete();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'settings',
+                  child: Text('Group settings'),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Text('Delete group'),
+                ),
+              ],
+            )
+          else
+            Icon(Icons.chevron_right_rounded, color: ext.mutedText),
         ],
       ),
     );

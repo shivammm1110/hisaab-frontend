@@ -286,6 +286,137 @@ class SettlementStatusBadge extends StatelessWidget {
   }
 }
 
+class SettlementDecisionActions extends StatefulWidget {
+  const SettlementDecisionActions({
+    super.key,
+    required this.settlementId,
+    required this.isBusy,
+    required this.onAccept,
+    required this.onReject,
+    this.compact = false,
+  });
+
+  final String settlementId;
+  final bool isBusy;
+  final Future<void> Function() onAccept;
+  final Future<void> Function(String reason) onReject;
+  final bool compact;
+
+  @override
+  State<SettlementDecisionActions> createState() =>
+      _SettlementDecisionActionsState();
+}
+
+class _SettlementDecisionActionsState extends State<SettlementDecisionActions> {
+  final _reasonCtrl = TextEditingController();
+  bool _showReasonSection = false;
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = context.hisaab;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (widget.compact)
+              FilledButton.tonalIcon(
+                onPressed: widget.isBusy ? null : widget.onAccept,
+                icon: const Icon(Icons.check_rounded, size: 18),
+                label: const Text('Accept'),
+              )
+            else
+              FilledButton.icon(
+                onPressed: widget.isBusy ? null : widget.onAccept,
+                icon: const Icon(Icons.check_rounded, size: 17),
+                label: const Text('Accept'),
+              ),
+            OutlinedButton.icon(
+              onPressed: widget.isBusy
+                  ? null
+                  : () =>
+                      setState(() => _showReasonSection = !_showReasonSection),
+              icon: const Icon(Icons.close_rounded, size: 17),
+              label: const Text('Reject'),
+            ),
+          ],
+        ),
+        if (_showReasonSection) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: ext.softSurface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: ext.borderColor),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Reason for rejection',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: ValueKey('reject_reason_${widget.settlementId}'),
+                  controller: _reasonCtrl,
+                  enabled: !widget.isBusy,
+                  maxLines: 2,
+                  maxLength: 240,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    hintText: 'Mention reason for rejecting (optional)',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: widget.isBusy
+                          ? null
+                          : () {
+                              _reasonCtrl.clear();
+                              setState(() => _showReasonSection = false);
+                            },
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      key: ValueKey('confirm_reject_${widget.settlementId}'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: ext.negativeColor,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: widget.isBusy
+                          ? null
+                          : () => widget.onReject(_reasonCtrl.text.trim()),
+                      child: const Text('Confirm reject'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class MemberAvatar extends StatelessWidget {
   const MemberAvatar({
     super.key,

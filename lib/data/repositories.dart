@@ -101,6 +101,9 @@ class GroupListItem {
     return null;
   }
 
+  int get activeMemberCount => members.where((m) => m.isActive).length;
+  bool get isOneToOne => group.isDirect || activeMemberCount == 2;
+
   String get displayTitle =>
       group.isDirect ? (peerMember?.displayName ?? group.name) : group.name;
 
@@ -141,6 +144,9 @@ class GroupDetailData {
     }
     return null;
   }
+
+  int get activeMemberCount => members.where((m) => m.isActive).length;
+  bool get isOneToOne => group.isDirect || activeMemberCount == 2;
 
   String get displayTitle =>
       group.isDirect ? (peerMember?.displayName ?? group.name) : group.name;

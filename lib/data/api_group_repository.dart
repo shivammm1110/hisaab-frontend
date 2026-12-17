@@ -334,7 +334,8 @@ class ApiGroupRepository implements GroupRepository {
     final q = search?.trim().toLowerCase() ?? '';
     return _groupList.where((item) {
       if (status != null && item.group.status != status) return false;
-      if (kind != null && item.group.kind != kind) return false;
+      if (kind == GroupKind.direct && !item.isOneToOne) return false;
+      if (kind == GroupKind.group && item.isOneToOne) return false;
       if (q.isNotEmpty) {
         final inTitle = item.displayTitle.toLowerCase().contains(q) ||
             item.group.name.toLowerCase().contains(q) ||
@@ -836,7 +837,7 @@ class ApiGroupRepository implements GroupRepository {
     final res = await _client.postJson(
       '/api/v1/groups/$groupId/settlements/$settlementId/reject',
       body: {
-        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        if (note != null && note.trim().isNotEmpty) 'reason': note.trim(),
       },
     );
     final updated = _settlementFromDto(res['data'] as Map<String, dynamic>);
@@ -1002,6 +1003,7 @@ class ApiGroupRepository implements GroupRepository {
   }) {
     final rawPayers = json['payers'] as List? ?? const [];
     final rawSplits = json['splits'] as List? ?? const [];
+    final rawEditHistory = json['editHistory'] as List? ?? const [];
     return Expense(
       id: json['id'] as String,
       groupId: json['groupId'] as String,
@@ -1020,6 +1022,13 @@ class ApiGroupRepository implements GroupRepository {
           .toList(),
       splits: rawSplits
           .map((s) => ExpenseSplit.fromJson(Map<String, dynamic>.from(s as Map)))
+          .toList(),
+      editHistory: rawEditHistory
+          .map(
+            (e) => ExpenseEditEntry.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
           .toList(),
       createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
       updatedAt: DateTime.parse(json['updatedAt'] as String).toUtc(),
@@ -1042,6 +1051,7 @@ class ApiGroupRepository implements GroupRepository {
       toUserId: json['toUserId'] as String?,
       amountPaise: (json['amountPaise'] as num).toInt(),
       note: (json['note'] as String?) ?? '',
+      rejectionReason: json['rejectionReason'] as String?,
       settledOn: json['settledOn'] as String,
       status: Settlement.parseStatus(json['status']),
       requestedByMemberId: json['requestedByMemberId'] as String?,

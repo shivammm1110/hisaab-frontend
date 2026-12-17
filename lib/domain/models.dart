@@ -1007,6 +1007,74 @@ class ExpenseSplit {
       );
 }
 
+class ExpenseFieldChange {
+  const ExpenseFieldChange({
+    required this.field,
+    required this.label,
+    required this.fromValue,
+    required this.toValue,
+  });
+
+  final String field;
+  final String label;
+  final String fromValue;
+  final String toValue;
+
+  Map<String, dynamic> toJson() => {
+        'field': field,
+        'label': label,
+        'fromValue': fromValue,
+        'toValue': toValue,
+      };
+
+  factory ExpenseFieldChange.fromJson(Map<String, dynamic> json) =>
+      ExpenseFieldChange(
+        field: (json['field'] as String?) ?? '',
+        label: (json['label'] as String?) ?? '',
+        fromValue: (json['fromValue'] as String?) ?? '',
+        toValue: (json['toValue'] as String?) ?? '',
+      );
+}
+
+class ExpenseEditEntry {
+  const ExpenseEditEntry({
+    required this.version,
+    required this.editedByMemberId,
+    required this.editedByName,
+    required this.editedAt,
+    required this.changes,
+  });
+
+  final int version;
+  final String editedByMemberId;
+  final String editedByName;
+  final DateTime editedAt;
+  final List<ExpenseFieldChange> changes;
+
+  Map<String, dynamic> toJson() => {
+        'version': version,
+        'editedByMemberId': editedByMemberId,
+        'editedByName': editedByName,
+        'editedAt': editedAt.toUtc().toIso8601String(),
+        'changes': changes.map((c) => c.toJson()).toList(),
+      };
+
+  factory ExpenseEditEntry.fromJson(Map<String, dynamic> json) =>
+      ExpenseEditEntry(
+        version: (json['version'] as num?)?.toInt() ?? 1,
+        editedByMemberId: (json['editedByMemberId'] as String?) ?? '',
+        editedByName: (json['editedByName'] as String?) ?? 'Member',
+        editedAt: DateTime.parse(json['editedAt'] as String).toUtc(),
+        changes: (json['changes'] as List? ?? const [])
+            .map(
+              (c) => ExpenseFieldChange.fromJson(
+                Map<String, dynamic>.from(c as Map),
+              ),
+            )
+            .toList(),
+      );
+}
+
 class Expense {
   const Expense({
     required this.id,
@@ -1023,6 +1091,7 @@ class Expense {
     required this.idempotencyKey,
     required this.payers,
     required this.splits,
+    this.editHistory = const [],
     required this.createdAt,
     required this.updatedAt,
     this.deletedAt,
@@ -1042,11 +1111,39 @@ class Expense {
   final String idempotencyKey;
   final List<ExpensePayer> payers;
   final List<ExpenseSplit> splits;
+  final List<ExpenseEditEntry> editHistory;
   final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime? deletedAt;
 
   bool get isDeleted => deletedAt != null;
+  int get editCount =>
+      editHistory.isNotEmpty ? editHistory.length : (version > 1 ? version - 1 : 0);
+
+  List<({String memberId, String name, int count})> get editorEditCounts {
+    final counts = <String, ({String name, int count})>{};
+    for (final entry in editHistory) {
+      final prev = counts[entry.editedByMemberId];
+      counts[entry.editedByMemberId] = (
+        name: entry.editedByName,
+        count: (prev?.count ?? 0) + 1,
+      );
+    }
+    final list = counts.entries
+        .map(
+          (e) => (
+            memberId: e.key,
+            name: e.value.name,
+            count: e.value.count,
+          ),
+        )
+        .toList()
+      ..sort((a, b) {
+        final cmp = b.count.compareTo(a.count);
+        return cmp != 0 ? cmp : a.name.compareTo(b.name);
+      });
+    return list;
+  }
 
   Expense copyWith({
     String? title,
@@ -1059,6 +1156,7 @@ class Expense {
     int? version,
     List<ExpensePayer>? payers,
     List<ExpenseSplit>? splits,
+    List<ExpenseEditEntry>? editHistory,
     DateTime? updatedAt,
     DateTime? deletedAt,
     bool clearDeletedAt = false,
@@ -1078,6 +1176,7 @@ class Expense {
         idempotencyKey: idempotencyKey,
         payers: payers ?? this.payers,
         splits: splits ?? this.splits,
+        editHistory: editHistory ?? this.editHistory,
         createdAt: createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
         deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
@@ -1098,6 +1197,7 @@ class Expense {
         'idempotencyKey': idempotencyKey,
         'payers': payers.map((p) => p.toJson()).toList(),
         'splits': splits.map((s) => s.toJson()).toList(),
+        'editHistory': editHistory.map((e) => e.toJson()).toList(),
         'createdAt': createdAt.toUtc().toIso8601String(),
         'updatedAt': updatedAt.toUtc().toIso8601String(),
         'deletedAt': deletedAt?.toUtc().toIso8601String(),
@@ -1121,6 +1221,13 @@ class Expense {
             .toList(),
         splits: (json['splits'] as List)
             .map((e) => ExpenseSplit.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+        editHistory: (json['editHistory'] as List? ?? const [])
+            .map(
+              (e) => ExpenseEditEntry.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ),
+            )
             .toList(),
         createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
         updatedAt: DateTime.parse(json['updatedAt'] as String).toUtc(),
@@ -1149,6 +1256,7 @@ class Settlement {
     this.toUserId,
     required this.amountPaise,
     this.note = '',
+    this.rejectionReason,
     required this.settledOn,
     this.status = SettlementStatus.completed,
     this.requestedByMemberId,
@@ -1169,6 +1277,7 @@ class Settlement {
   final String? toUserId;
   final int amountPaise;
   final String note;
+  final String? rejectionReason;
   final String settledOn; // YYYY-MM-DD
   final SettlementStatus status;
   final String? requestedByMemberId;
@@ -1188,6 +1297,8 @@ class Settlement {
 
   Settlement copyWith({
     SettlementStatus? status,
+    String? rejectionReason,
+    bool clearRejectionReason = false,
     String? requestedByMemberId,
     String? respondedByMemberId,
     DateTime? respondedAt,
@@ -1204,6 +1315,9 @@ class Settlement {
         toUserId: toUserId,
         amountPaise: amountPaise,
         note: note,
+        rejectionReason: clearRejectionReason
+            ? null
+            : (rejectionReason ?? this.rejectionReason),
         settledOn: settledOn,
         status: status ?? this.status,
         requestedByMemberId: requestedByMemberId ?? this.requestedByMemberId,
@@ -1225,6 +1339,7 @@ class Settlement {
         'toUserId': toUserId,
         'amountPaise': amountPaise,
         'note': note,
+        'rejectionReason': rejectionReason,
         'settledOn': settledOn,
         'status': status.name,
         'requestedByMemberId': effectiveRequestedByMemberId,
@@ -1257,6 +1372,7 @@ class Settlement {
         toUserId: json['toUserId'] as String?,
         amountPaise: (json['amountPaise'] as num).toInt(),
         note: (json['note'] as String?) ?? '',
+        rejectionReason: json['rejectionReason'] as String?,
         settledOn: json['settledOn'] as String,
         status: parseStatus(json['status']),
         requestedByMemberId: json['requestedByMemberId'] as String?,

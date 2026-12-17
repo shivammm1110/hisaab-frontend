@@ -12,9 +12,9 @@ Future<void> showQuickAddSheet(BuildContext context, WidgetRef ref) async {
   final activeItems =
       ref.read(groupRepoProvider).listGroups(status: GroupStatus.active);
   final activeDirects =
-      activeItems.where((item) => item.group.isDirect).toList();
+      activeItems.where((item) => item.isOneToOne).toList();
   final activeGroups = activeItems
-      .where((item) => !item.group.isDirect)
+      .where((item) => !item.isOneToOne)
       .map((item) => item.group)
       .toList();
   if (!context.mounted) return;
