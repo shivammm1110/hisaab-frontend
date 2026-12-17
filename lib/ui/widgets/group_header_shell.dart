@@ -15,14 +15,16 @@ Future<bool> confirmAndDeleteGroup(
   WidgetRef ref, {
   required String groupId,
   required String groupName,
+  bool isDirect = false,
   bool navigateToGroups = false,
 }) async {
   final ok = await showConfirmDialog(
     context,
-    title: 'Delete $groupName?',
-    message:
-        'This permanently deletes the group, cancels pending settlement requests, and removes access for all members.',
-    confirmLabel: 'Delete group',
+    title: isDirect ? 'Delete split with $groupName?' : 'Delete $groupName?',
+    message: isDirect
+        ? 'This permanently deletes this 1-to-1 split ledger and cancels pending settlement requests.'
+        : 'This permanently deletes the group, cancels pending settlement requests, and removes access for all members.',
+    confirmLabel: isDirect ? 'Delete split' : 'Delete group',
     destructive: true,
   );
   if (!ok || !context.mounted) return false;
@@ -33,7 +35,7 @@ Future<bool> confirmAndDeleteGroup(
     } catch (_) {}
     ref.read(dataRevisionProvider.notifier).bump();
     if (context.mounted) {
-      showAppMessage(context, 'Group deleted.');
+      showAppMessage(context, isDirect ? '1-to-1 split deleted.' : 'Group deleted.');
       if (navigateToGroups) {
         context.go('/groups');
       }
@@ -130,6 +132,15 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
 
     final callerBalance =
         detail.balances.byMemberId(detail.callerMember.id)?.netPaise ?? 0;
+    final isDirect = detail.group.isDirect;
+    final visibleTabs = isDirect
+        ? const [
+            GroupSectionTab.expenses,
+            GroupSectionTab.balances,
+            GroupSectionTab.activity,
+          ]
+        : GroupSectionTab.values;
+    final headerTitle = detail.displayTitle;
 
     return Scaffold(
       floatingActionButton: widget.floatingActionButton,
@@ -150,7 +161,7 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                       Row(
                         children: [
                           IconButton(
-                            tooltip: 'Back to groups',
+                            tooltip: 'Back to shared',
                             onPressed: () {
                               ref
                                   .read(tabSyncProvider.notifier)
@@ -167,10 +178,19 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                             color: Theme.of(context).colorScheme.secondary,
                             borderRadius: BorderRadius.circular(14),
                           ),
-                          child: Text(
-                            detail.group.emoji,
-                            style: const TextStyle(fontSize: 23),
-                          ),
+                          child: isDirect
+                              ? Text(
+                                  detail.peerInitials,
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.primary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 16,
+                                  ),
+                                )
+                              : Text(
+                                  detail.group.emoji,
+                                  style: const TextStyle(fontSize: 23),
+                                ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -181,7 +201,7 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                                 children: [
                                   Flexible(
                                     child: Text(
-                                      detail.group.name,
+                                      headerTitle,
                                       overflow: TextOverflow.ellipsis,
                                       style: Theme.of(context).textTheme.titleLarge,
                                     ),
@@ -197,7 +217,9 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                                 ],
                               ),
                               Text(
-                                '${detail.members.where((m) => m.isActive).length} active · ${detail.group.type.label}',
+                                isDirect
+                                    ? '1-to-1 split'
+                                    : '${detail.members.where((m) => m.isActive).length} active · ${detail.group.type.label}',
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                             ],
@@ -206,33 +228,59 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                         if (detail.callerMember.role == MemberRole.owner)
                           PopupMenuButton<String>(
                             tooltip: 'Owner options',
-                            onSelected: (action) {
+                            onSelected: (action) async {
                               if (action == 'settings') {
                                 _navigateTab(
                                   context,
                                   widget.groupId,
                                   GroupSectionTab.settings,
                                 );
+                              } else if (action == 'archive') {
+                                try {
+                                  await ref.read(groupRepoProvider).setArchived(
+                                        widget.groupId,
+                                        archived: !detail.group.isArchived,
+                                      );
+                                  ref.read(dataRevisionProvider.notifier).bump();
+                                } catch (e) {
+                                  if (context.mounted) showAppError(context, e);
+                                }
                               } else if (action == 'delete') {
-                                confirmAndDeleteGroup(
+                                await confirmAndDeleteGroup(
                                   context,
                                   ref,
                                   groupId: widget.groupId,
-                                  groupName: detail.group.name,
+                                  groupName: headerTitle,
+                                  isDirect: isDirect,
                                   navigateToGroups: true,
                                 );
                               }
                             },
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(
-                                value: 'settings',
-                                child: Text('Group settings'),
-                              ),
-                              PopupMenuItem(
-                                value: 'delete',
-                                child: Text('Delete group'),
-                              ),
-                            ],
+                            itemBuilder: (_) => isDirect
+                                ? [
+                                    PopupMenuItem(
+                                      value: 'archive',
+                                      child: Text(
+                                        detail.group.isArchived
+                                            ? 'Unarchive split'
+                                            : 'Archive split',
+                                      ),
+                                    ),
+                                    const PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('Delete split'),
+                                    ),
+                                  ]
+                                : const [
+                                    PopupMenuItem(
+                                      value: 'settings',
+                                      child: Text('Group settings'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('Delete group'),
+                                    ),
+                                  ],
                           ),
                       ],
                     ),
@@ -276,7 +324,7 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          for (final tab in GroupSectionTab.values)
+                          for (final tab in visibleTabs)
                             Padding(
                               padding: const EdgeInsets.only(right: 8),
                               child: _TabPill(

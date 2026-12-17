@@ -103,7 +103,9 @@ abstract final class DashboardCalculator {
       for (final act in detail.activities) {
         final mergedMeta = <String, dynamic>{
           if (act.metadata != null) ...act.metadata!,
-          'groupName': act.metadata?['groupName'] ?? detail.group.name,
+          'groupName': detail.group.isDirect
+              ? detail.displayTitle
+              : (act.metadata?['groupName'] ?? detail.group.name),
         };
         allActivities.add(
           GroupActivity(

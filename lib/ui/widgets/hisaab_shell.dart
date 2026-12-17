@@ -1,13 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
+import '../../data/api_notification_repository.dart';
 import '../../state/providers.dart';
 import 'common_widgets.dart';
 import 'quick_add_sheet.dart';
 
-class HisaabShell extends ConsumerWidget {
+class HisaabShell extends ConsumerStatefulWidget {
   const HisaabShell({
     super.key,
     required this.location,
@@ -17,11 +20,220 @@ class HisaabShell extends ConsumerWidget {
   final String location;
   final Widget child;
 
+  @override
+  ConsumerState<HisaabShell> createState() => _HisaabShellState();
+}
+
+class _HisaabShellState extends ConsumerState<HisaabShell>
+    with WidgetsBindingObserver {
+  Timer? _pollTimer;
+  Timer? _reconnectTimer;
+  StreamSubscription<({int unreadCount, int totalCount, String? latestId, String? reason})>?
+      _sseSub;
+  Future<void>? _silentSyncInFlight;
+  DateTime? _lastSyncAt;
+  int _reconnectAttempts = 0;
+  bool _disposed = false;
+  String? _activeUserId;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    Future.microtask(() {
+      if (!mounted || _disposed) return;
+      _syncRealtimeAttachment(ref.read(authRepoProvider).currentUser?.id);
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    _stopRealtime();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_disposed) return;
+    if (state == AppLifecycleState.resumed) {
+      final userId = ref.read(authRepoProvider).currentUser?.id;
+      if (userId != null) {
+        _startPolling();
+        if (_sseSub == null && _reconnectTimer == null) {
+          _connectSse();
+        }
+        unawaited(_silentCheckAndSync());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _stopRealtime();
+    }
+  }
+
+  void _syncRealtimeAttachment(String? userId) {
+    if (_disposed) return;
+    if (userId == _activeUserId) return;
+    _stopRealtime();
+    _activeUserId = userId;
+    if (userId == null) return;
+    if (ref.read(notificationRepoProvider) is! ApiNotificationRepository) {
+      return;
+    }
+    _startPolling();
+    _connectSse();
+    unawaited(_silentCheckAndSync());
+  }
+
+  void _stopRealtime() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _sseSub?.cancel();
+    _sseSub = null;
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (_disposed) return;
+      final last = _lastSyncAt;
+      if (last != null &&
+          DateTime.now().difference(last) < const Duration(seconds: 5)) {
+        return;
+      }
+      unawaited(_silentCheckAndSync());
+    });
+  }
+
+  void _connectSse() {
+    if (_disposed) return;
+    final repo = ref.read(notificationRepoProvider);
+    if (repo is! ApiNotificationRepository) return;
+    if (ref.read(authRepoProvider).currentUser == null) return;
+
+    _sseSub?.cancel();
+    _sseSub = repo.watchLiveEvents().listen(
+      (event) {
+        if (_disposed) return;
+        _reconnectAttempts = 0;
+        final changed = event.unreadCount != repo.unreadCount() ||
+            event.totalCount != repo.totalCount ||
+            event.latestId != repo.latestId ||
+            event.reason == 'group_deleted';
+        if (changed) {
+          unawaited(
+            _applyFullSilentSync(
+              refreshGroups: _shouldRefreshGroupsForReason(event.reason),
+            ),
+          );
+        }
+      },
+      onError: (_) {
+        _sseSub = null;
+        _scheduleSseReconnect();
+      },
+      onDone: () {
+        _sseSub = null;
+        _scheduleSseReconnect();
+      },
+      cancelOnError: true,
+    );
+  }
+
+  void _scheduleSseReconnect() {
+    if (_disposed || _activeUserId == null) return;
+    if (ref.read(notificationRepoProvider) is! ApiNotificationRepository) {
+      return;
+    }
+    _reconnectTimer?.cancel();
+    final delaySecs = switch (_reconnectAttempts) {
+      0 => 2,
+      1 => 5,
+      2 => 10,
+      _ => 20,
+    };
+    _reconnectAttempts += 1;
+    _reconnectTimer = Timer(Duration(seconds: delaySecs), () {
+      _reconnectTimer = null;
+      _connectSse();
+    });
+  }
+
+  static bool _shouldRefreshGroupsForReason(String? reason) {
+    if (reason == null) return false;
+    return reason == 'group_deleted' ||
+        reason.contains('settlement') ||
+        reason.contains('expense') ||
+        reason.contains('member') ||
+        reason.contains('ownership');
+  }
+
+  Future<void> _silentCheckAndSync() {
+    final existing = _silentSyncInFlight;
+    if (existing != null) return existing;
+
+    final future = () async {
+      final repo = ref.read(notificationRepoProvider);
+      if (repo is! ApiNotificationRepository) return;
+      if (ref.read(authRepoProvider).currentUser == null) return;
+      _lastSyncAt = DateTime.now();
+      try {
+        final result = await repo.syncIfChanged();
+        if (result.changed && mounted && !_disposed) {
+          try {
+            await ref.read(groupRepoProvider).refresh();
+          } catch (_) {}
+          if (mounted && !_disposed) {
+            ref.read(dataRevisionProvider.notifier).bump();
+          }
+        }
+      } catch (_) {
+        // Silent background check; explicit user actions surface errors cleanly.
+      } finally {
+        _silentSyncInFlight = null;
+      }
+    }();
+    _silentSyncInFlight = future;
+    return future;
+  }
+
+  Future<void> _applyFullSilentSync({bool refreshGroups = false}) {
+    final existing = _silentSyncInFlight;
+    if (existing != null) return existing;
+
+    final future = () async {
+      final repo = ref.read(notificationRepoProvider);
+      if (repo is! ApiNotificationRepository) return;
+      if (ref.read(authRepoProvider).currentUser == null) return;
+      _lastSyncAt = DateTime.now();
+      try {
+        await repo.syncFromServer();
+        if (refreshGroups) {
+          try {
+            await ref.read(groupRepoProvider).refresh();
+          } catch (_) {}
+        }
+        if (mounted && !_disposed) {
+          ref.read(dataRevisionProvider.notifier).bump();
+        }
+      } catch (_) {
+        // Silent sync only.
+      } finally {
+        _silentSyncInFlight = null;
+      }
+    }();
+    _silentSyncInFlight = future;
+    return future;
+  }
+
   static String _pageTitleForLocation(String loc) {
     if (loc.startsWith('/dashboard')) return 'Hisaab';
     if (loc.startsWith('/personal/categories')) return 'Categories';
     if (loc.startsWith('/personal')) return 'Personal';
-    if (loc.startsWith('/groups')) return 'Groups';
+    if (loc.startsWith('/groups') || loc.startsWith('/shared')) return 'Shared';
     if (loc.startsWith('/reports')) return 'Reports';
     if (loc.startsWith('/notifications')) return 'Notifications';
     if (loc.startsWith('/settings')) return 'Settings';
@@ -31,7 +243,7 @@ class HisaabShell extends ConsumerWidget {
   static int _bottomNavIndex(String loc) {
     if (loc.startsWith('/dashboard')) return 0;
     if (loc.startsWith('/personal')) return 1;
-    if (loc.startsWith('/groups')) return 2;
+    if (loc.startsWith('/groups') || loc.startsWith('/shared')) return 2;
     if (loc.startsWith('/reports')) return 3;
     return -1;
   }
@@ -42,8 +254,12 @@ class HisaabShell extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final user = ref.watch(currentUserProvider);
+    if (user?.id != _activeUserId) {
+      Future.microtask(() => _syncRealtimeAttachment(user?.id));
+    }
+    final location = widget.location;
     final unread = ref.watch(unreadNotificationsProvider);
     final isSyncing = ref.watch(tabSyncProvider.select((s) => s.isAnySyncing));
     final width = MediaQuery.sizeOf(context).width;
@@ -54,7 +270,7 @@ class HisaabShell extends ConsumerWidget {
         constraints: const BoxConstraints(maxWidth: 960),
         child: Stack(
           children: [
-            child,
+            widget.child,
             if (isSyncing)
               const Positioned(
                 top: 0,
@@ -182,6 +398,7 @@ class HisaabShell extends ConsumerWidget {
     return loc == '/dashboard' ||
         loc == '/personal' ||
         loc == '/groups' ||
+        loc == '/shared' ||
         loc == '/reports' ||
         loc == '/notifications' ||
         loc == '/settings';
@@ -208,20 +425,21 @@ class _NotificationBellButton extends StatelessWidget {
           const Icon(Icons.notifications_none_rounded, size: 25),
           if (unreadCount > 0)
             Positioned(
-              right: -4,
-              top: -4,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                decoration: BoxDecoration(
-                  color: HisaabColors.negative,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  unreadCount > 9 ? '9+' : '$unreadCount',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
+              right: 0,
+              top: 0,
+              child: Semantics(
+                label: '$unreadCount unread notifications',
+                child: Container(
+                  key: const Key('notification_red_dot'),
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: HisaabColors.negative,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Theme.of(context).scaffoldBackgroundColor,
+                      width: 1.5,
+                    ),
                   ),
                 ),
               ),
@@ -315,8 +533,8 @@ class _MobileBottomBar extends StatelessWidget {
               ),
               Expanded(
                 child: _BottomNavItem(
-                  icon: Icons.groups_rounded,
-                  label: 'Groups',
+                  icon: Icons.people_alt_rounded,
+                  label: 'Shared',
                   selected: activeIndex == 2,
                   onTap: () => onSelect(2),
                 ),
@@ -466,9 +684,10 @@ class _DesktopSidebar extends StatelessWidget {
                   onTap: () => onSelectTab('/personal', AppTabSyncTarget.personal),
                 ),
                 _SidebarTile(
-                  icon: Icons.groups_rounded,
-                  label: 'Groups',
-                  selected: location.startsWith('/groups'),
+                  icon: Icons.people_alt_rounded,
+                  label: 'Shared',
+                  selected:
+                      location.startsWith('/groups') || location.startsWith('/shared'),
                   onTap: () => onSelectTab('/groups', AppTabSyncTarget.groups),
                 ),
                 _SidebarTile(
@@ -574,18 +793,15 @@ class _SidebarTile extends StatelessWidget {
                   ),
                 ),
                 if (badgeCount > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: HisaabColors.negative,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '$badgeCount',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
+                  Semantics(
+                    label: '$badgeCount unread notifications',
+                    child: Container(
+                      key: const Key('sidebar_notification_red_dot'),
+                      width: 9,
+                      height: 9,
+                      decoration: const BoxDecoration(
+                        color: HisaabColors.negative,
+                        shape: BoxShape.circle,
                       ),
                     ),
                   ),

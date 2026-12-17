@@ -33,6 +33,8 @@ enum GroupType {
   final String defaultEmoji;
 }
 
+enum GroupKind { group, direct }
+
 enum GroupStatus { active, archived }
 
 enum MemberRole {
@@ -678,6 +680,7 @@ class Group {
   const Group({
     required this.id,
     required this.name,
+    this.kind = GroupKind.group,
     required this.type,
     required this.emoji,
     this.description = '',
@@ -693,6 +696,7 @@ class Group {
 
   final String id;
   final String name;
+  final GroupKind kind;
   final GroupType type;
   final String emoji;
   final String description;
@@ -705,11 +709,13 @@ class Group {
   final DateTime updatedAt;
   final DateTime? deletedAt;
 
+  bool get isDirect => kind == GroupKind.direct;
   bool get isArchived => status == GroupStatus.archived;
   bool get isDeleted => deletedAt != null;
 
   Group copyWith({
     String? name,
+    GroupKind? kind,
     GroupType? type,
     String? emoji,
     String? description,
@@ -724,6 +730,7 @@ class Group {
       Group(
         id: id,
         name: name ?? this.name,
+        kind: kind ?? this.kind,
         type: type ?? this.type,
         emoji: emoji ?? this.emoji,
         description: description ?? this.description,
@@ -739,6 +746,7 @@ class Group {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'kind': kind.name,
         'name': name,
         'type': type.name,
         'emoji': emoji,
@@ -755,6 +763,8 @@ class Group {
 
   factory Group.fromJson(Map<String, dynamic> json) => Group(
         id: json['id'] as String,
+        kind: GroupKind.values.asNameMap()[json['kind'] as String?] ??
+            GroupKind.group,
         name: json['name'] as String,
         type: GroupType.values.byName(json['type'] as String),
         emoji: json['emoji'] as String,

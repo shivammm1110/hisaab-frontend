@@ -67,8 +67,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Add entry'), findsOneWidget);
 
-    // Navigate to Groups -> open Goa Beach Trip -> Balances tab
-    await tester.tap(find.text('Groups'));
+    // Navigate to Shared -> scroll to Goa Beach Trip -> Balances tab
+    await tester.tap(find.text('Shared'));
+    await tester.pumpAndSettle();
+    expect(find.text('One-to-One'), findsNWidgets(2));
+    expect(find.text('Asha Patel'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Goa Beach Trip'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     expect(find.text('Goa Beach Trip'), findsOneWidget);
 
@@ -99,6 +107,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Quick add'), findsOneWidget);
     expect(find.text('Add personal entry'), findsOneWidget);
+    expect(find.text('Add 1-to-1 expense'), findsOneWidget);
     expect(find.text('Add group expense'), findsOneWidget);
     expect(find.text('Add borrowed / lent entry'), findsNothing);
   });
@@ -128,6 +137,12 @@ void main() {
     await tester.tap(find.text('Continue with Demo Data'));
     await tester.pumpAndSettle();
     expect(find.text('Hello, Aarav'), findsOneWidget);
+
+    // Navigate to Shared via desktop sidebar
+    await tester.tap(find.text('Shared').first);
+    await tester.pumpAndSettle();
+    expect(find.text('One-to-One'), findsNWidgets(2));
+    expect(find.text('New split'), findsOneWidget);
 
     // Navigate to Reports via desktop sidebar
     await tester.tap(find.text('Reports').first);
@@ -259,11 +274,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(spyPersonal.refreshCalls, 1);
 
-    await tester.tap(find.text('Groups'));
+    await tester.tap(find.text('Shared'));
     await tester.pumpAndSettle();
     expect(spyGroup.refreshCalls, 1);
 
-    // Verify "Add people by name" is removed from Create Group
+    // Verify "Add people by name" is removed from Create Group (via + New split sheet)
+    await tester.tap(find.byKey(const Key('new_split_fab')));
+    await tester.pumpAndSettle();
+    expect(find.text('New 1-to-1 split'), findsOneWidget);
+    expect(find.text('New group'), findsOneWidget);
     await tester.tap(find.text('New group'));
     await tester.pumpAndSettle();
     expect(find.text('Find friends by phone number'), findsOneWidget);
@@ -274,6 +293,12 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify Group section tabs trigger refreshGroup and "Add by name" is absent in Members
+    await tester.scrollUntilVisible(
+      find.text('Flat 402 · Indiranagar'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Flat 402 · Indiranagar'));
     await tester.pumpAndSettle();
     expect(spyGroup.refreshGroupIds, isNotEmpty);
@@ -519,7 +544,13 @@ void main() {
     await tester.tap(find.text('Continue with Demo Data'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Groups'));
+    await tester.tap(find.text('Shared'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Flat 402 · Indiranagar'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     expect(find.text('Flat 402 · Indiranagar'), findsOneWidget);
     expect(find.byTooltip('Owner actions'), findsWidgets);
@@ -562,6 +593,180 @@ void main() {
 
     expect(find.text('Group deleted.'), findsOneWidget);
     expect(find.text('Flat 402 · Indiranagar'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Shows red dot when unread notifications exist and deletes particular notification when opened',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Continue with Demo Data'));
+    await tester.pumpAndSettle();
+
+    // Seed data starts with unread notifications -> red dot appears on bell icon immediately
+    expect(find.byKey(const Key('notification_red_dot')), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Notifications'));
+    await tester.pumpAndSettle();
+    expect(find.text('New expense in Flat 402 · Indiranagar'), findsOneWidget);
+
+    // Opening that particular notification deletes it immediately & navigates to target
+    await tester.tap(find.text('New expense in Flat 402 · Indiranagar'));
+    await tester.pumpAndSettle();
+
+    expect(
+      db.notifications.any((n) => n.title == 'New expense in Flat 402 · Indiranagar'),
+      isFalse,
+    );
+    expect(find.text('Fiber Internet & Power'), findsOneWidget);
+
+    // Pop back to Notifications -> deleted notification is gone; clear remaining unread -> red dot disappears
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded).first);
+    await tester.pumpAndSettle();
+    expect(find.text('New expense in Flat 402 · Indiranagar'), findsNothing);
+
+    final markAllBtn = find.text('Mark all read');
+    if (markAllBtn.evaluate().isNotEmpty) {
+      await tester.tap(markAllBtn);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('notification_red_dot')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Shared screen supports All / One-to-One / Groups tabs, Archive filter, phone-based 1-to-1 split creation & detail view',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: const HisaabApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Continue with Demo Data'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Shared'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after opening Shared');
+
+    // Verify top Shared bar, segmented tabs, search placeholder, and FAB
+    expect(find.text('Search chats & groups...'), findsOneWidget);
+    expect(find.text('New split'), findsOneWidget);
+    expect(find.byKey(const Key('shared_filter_all')), findsOneWidget);
+    expect(find.byKey(const Key('shared_filter_direct')), findsOneWidget);
+    expect(find.byKey(const Key('shared_filter_groups')), findsOneWidget);
+    expect(find.text('One-to-One'), findsNWidgets(2));
+    expect(find.text('Asha Patel'), findsOneWidget);
+    expect(
+      find.text('Dinner at Spice Route · Total ₹1,200.00'),
+      findsOneWidget,
+    );
+
+    // Filter to One-to-One only -> Groups hidden
+    await tester.tap(find.byKey(const Key('shared_filter_direct')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after filter direct');
+    expect(find.text('Asha Patel'), findsOneWidget);
+    expect(find.text('Goa Beach Trip'), findsNothing);
+
+    // Filter to Groups only -> One-to-One hidden
+    await tester.tap(find.byKey(const Key('shared_filter_groups')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after filter groups');
+    expect(find.text('Asha Patel'), findsNothing);
+    expect(find.text('Goa Beach Trip'), findsOneWidget);
+
+    // Back to All + search by expense title & friend name
+    await tester.tap(find.byKey(const Key('shared_filter_all')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Search chats & groups...'),
+      'Spice Route',
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after search');
+    expect(find.text('Asha Patel'), findsOneWidget);
+    expect(find.text('Bilal Khan'), findsNothing);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    // Archive toggle reveals archived groups & restores active view
+    await tester.tap(find.byKey(const Key('toggle_archived_button')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after toggle archived');
+    expect(find.text('Archived view'), findsOneWidget);
+    expect(find.text('Diwali Potluck'), findsOneWidget);
+    await tester.tap(find.text('Back to active'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after back to active');
+    expect(find.text('Diwali Potluck'), findsNothing);
+
+    // Start / open 1-to-1 split by searching phone number -> opens dedicated 1-to-1 detail view
+    await tester.tap(find.byKey(const Key('new_split_fab')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after tap new_split_fab');
+    await tester.tap(find.text('New 1-to-1 split'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after tap New 1-to-1 split');
+    expect(find.text('Find friend by phone number'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Mobile number (e.g. 9876543210)'),
+      '9876500010',
+    );
+    await tester.tap(find.text('Find'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after Find');
+    expect(find.text('Registered Hisaab user'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Open 1-to-1 split'));
+    await tester.tap(find.text('Open 1-to-1 split'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'after Open 1-to-1 split');
+    expect(find.text('1-to-1 split'), findsOneWidget);
+    expect(find.text('Dinner at Spice Route'), findsOneWidget);
+    expect(find.text('Expenses'), findsOneWidget);
+    expect(find.text('Balances'), findsOneWidget);
+    expect(find.text('Activity'), findsOneWidget);
+    expect(find.text('Members'), findsNothing);
+    expect(find.text('Invite'), findsNothing);
+    expect(find.text('Settings'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }
@@ -769,8 +974,12 @@ class _SpyGroupRepository implements GroupRepository {
   final List<String> refreshGroupIds = [];
 
   @override
-  List<GroupListItem> listGroups({GroupStatus? status, String? search}) =>
-      _inner.listGroups(status: status, search: search);
+  List<GroupListItem> listGroups({
+    GroupStatus? status,
+    GroupKind? kind,
+    String? search,
+  }) =>
+      _inner.listGroups(status: status, kind: kind, search: search);
   @override
   GroupDetailData getGroupDetail(String groupId) =>
       _inner.getGroupDetail(groupId);
@@ -782,6 +991,7 @@ class _SpyGroupRepository implements GroupRepository {
     required String name,
     required GroupType type,
     required String emoji,
+    GroupKind kind = GroupKind.group,
     String description = '',
     String? startsOn,
     String? endsOn,
@@ -792,6 +1002,7 @@ class _SpyGroupRepository implements GroupRepository {
         name: name,
         type: type,
         emoji: emoji,
+        kind: kind,
         description: description,
         startsOn: startsOn,
         endsOn: endsOn,
@@ -1038,6 +1249,9 @@ class _SpyNotificationRepository implements NotificationRepository {
       _inner.markRead(notificationId);
   @override
   Future<void> markAllRead() => _inner.markAllRead();
+  @override
+  Future<void> deleteNotification(String notificationId) =>
+      _inner.deleteNotification(notificationId);
   @override
   Future<void> refresh() {
     refreshCalls++;

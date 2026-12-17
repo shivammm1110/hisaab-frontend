@@ -540,5 +540,173 @@ void main() {
         ),
       );
     });
+
+    test('Opening a notification deletes it immediately and deleting a group deletes all group notifications', () async {
+      final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+      final authRepo = LocalAuthRepository(db);
+      final groupRepo = LocalGroupRepository(db);
+      final notifRepo = LocalNotificationRepository(db);
+      const pw = 'StrongPassword#2026';
+
+      final ownerReg = await authRepo.register(
+        name: 'Owner',
+        email: 'owner.ntfdel@example.com',
+        password: pw,
+        phone: '9444444441',
+      );
+      await authRepo.verifyEmail(
+        email: 'owner.ntfdel@example.com',
+        code: ownerReg.simulatedOtpCode!,
+      );
+      final ownerId = authRepo.currentUser!.id;
+
+      final friendReg = await authRepo.register(
+        name: 'Friend',
+        email: 'friend.ntfdel@example.com',
+        password: pw,
+        phone: '9444444442',
+      );
+      await authRepo.verifyEmail(
+        email: 'friend.ntfdel@example.com',
+        code: friendReg.simulatedOtpCode!,
+      );
+      final friendId = authRepo.currentUser!.id;
+
+      await authRepo.login(email: 'owner.ntfdel@example.com', password: pw);
+      final grp = await groupRepo.createGroup(
+        name: 'Delete Notifs Trip',
+        type: GroupType.trip,
+        emoji: '🏝️',
+        memberUserIds: [friendId],
+      );
+      final detail = groupRepo.getGroupDetail(grp.id);
+      final ownerMember = detail.members.firstWhere((m) => m.userId == ownerId);
+      final friendMember = detail.members.firstWhere((m) => m.userId == friendId);
+
+      // Add 2 expenses -> creates 2 unread notifications for Friend
+      await groupRepo.createExpense(
+        groupId: grp.id,
+        title: 'Snacks',
+        totalPaise: 20000,
+        splitType: SplitType.equal,
+        categoryId: 'cat_food',
+        expenseDate: '2026-12-17',
+        payers: [ExpensePayer(memberId: ownerMember.id, paidPaise: 20000)],
+        splitInputs: [
+          SplitParticipantInput(memberId: ownerMember.id),
+          SplitParticipantInput(memberId: friendMember.id),
+        ],
+        idempotencyKey: 'ntfdel-exp-1',
+      );
+      await groupRepo.createExpense(
+        groupId: grp.id,
+        title: 'Taxi',
+        totalPaise: 30000,
+        splitType: SplitType.equal,
+        categoryId: 'cat_transport',
+        expenseDate: '2026-12-17',
+        payers: [ExpensePayer(memberId: ownerMember.id, paidPaise: 30000)],
+        splitInputs: [
+          SplitParticipantInput(memberId: ownerMember.id),
+          SplitParticipantInput(memberId: friendMember.id),
+        ],
+        idempotencyKey: 'ntfdel-exp-2',
+      );
+
+      await authRepo.login(email: 'friend.ntfdel@example.com', password: pw);
+      final friendBefore = notifRepo.listNotifications();
+      expect(friendBefore.where((n) => n.groupId == grp.id).length, greaterThanOrEqualTo(2));
+      final opened = friendBefore.first;
+
+      // Deleting (opening) a single notification removes ONLY that notification immediately
+      await notifRepo.deleteNotification(opened.id);
+      final friendAfterOpen = notifRepo.listNotifications();
+      expect(friendAfterOpen.any((n) => n.id == opened.id), isFalse);
+      expect(friendAfterOpen.any((n) => n.groupId == grp.id), isTrue);
+
+      // Deleting the group wipes ALL remaining notifications related to that group for all users
+      await authRepo.login(email: 'owner.ntfdel@example.com', password: pw);
+      await groupRepo.deleteGroup(grp.id);
+
+      await authRepo.login(email: 'friend.ntfdel@example.com', password: pw);
+      expect(
+        notifRepo.listNotifications().where((n) => n.groupId == grp.id),
+        isEmpty,
+      );
+      expect(notifRepo.unreadCount(), 0);
+    });
+
+    test('Direct 1-to-1 split reuses existing thread across participants and enforces multi-person guards', () async {
+      final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+      final authRepo = LocalAuthRepository(db);
+      final groupRepo = LocalGroupRepository(db);
+      const pw = 'StrongPassword#2026';
+
+      final u1Reg = await authRepo.register(
+        name: 'Shivam Singh',
+        email: 'shivam1.direct@example.com',
+        password: pw,
+        phone: '9555555501',
+      );
+      await authRepo.verifyEmail(
+        email: 'shivam1.direct@example.com',
+        code: u1Reg.simulatedOtpCode!,
+      );
+      final u1Id = authRepo.currentUser!.id;
+
+      final u2Reg = await authRepo.register(
+        name: 'Shivam Verma',
+        email: 'shivam2.direct@example.com',
+        password: pw,
+        phone: '9555555502',
+      );
+      await authRepo.verifyEmail(
+        email: 'shivam2.direct@example.com',
+        code: u2Reg.simulatedOtpCode!,
+      );
+      final u2Id = authRepo.currentUser!.id;
+
+      await authRepo.login(email: 'shivam1.direct@example.com', password: pw);
+      final d1 = await groupRepo.createGroup(
+        kind: GroupKind.direct,
+        name: '',
+        type: GroupType.friends,
+        emoji: '💬',
+        memberUserIds: [u2Id],
+      );
+      expect(d1.isDirect, isTrue);
+
+      // Creating a direct split from the other user's side reuses the same thread ID
+      await authRepo.login(email: 'shivam2.direct@example.com', password: pw);
+      final d2 = await groupRepo.createGroup(
+        kind: GroupKind.direct,
+        name: '',
+        type: GroupType.friends,
+        emoji: '💬',
+        memberUserIds: [u1Id],
+      );
+      expect(d2.id, d1.id);
+
+      final directItem = groupRepo.listGroups(kind: GroupKind.direct).single;
+      expect(directItem.displayTitle, 'Shivam Singh');
+      expect(groupRepo.listGroups(kind: GroupKind.group), isEmpty);
+
+      // Multi-person actions throw badRequest on 1-to-1 splits even for the creator/owner
+      await authRepo.login(email: 'shivam1.direct@example.com', password: pw);
+      await expectLater(
+        () => groupRepo.addPlaceholderMember(groupId: d1.id, name: 'Third'),
+        throwsA(
+          isA<AppException>()
+              .having((e) => e.code, 'code', AppErrorCode.badRequest),
+        ),
+      );
+      await expectLater(
+        () => groupRepo.createInvite(groupId: d1.id, expiryDays: 7),
+        throwsA(
+          isA<AppException>()
+              .having((e) => e.code, 'code', AppErrorCode.badRequest),
+        ),
+      );
+    });
   });
 }

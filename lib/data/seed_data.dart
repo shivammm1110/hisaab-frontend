@@ -193,6 +193,7 @@ abstract final class SeedData {
       id: ashaId,
       name: 'Asha Patel',
       email: 'asha@hisaab.in',
+      phone: '+919876500010',
       emailVerified: true,
       passwordHash: PasswordPolicy.hashPassword(demoPassword, ashaId),
       timezone: 'Asia/Kolkata',
@@ -207,6 +208,7 @@ abstract final class SeedData {
       id: bilalId,
       name: 'Bilal Khan',
       email: 'bilal@hisaab.in',
+      phone: '+919876500011',
       emailVerified: true,
       passwordHash: PasswordPolicy.hashPassword(demoPassword, bilalId),
       timezone: 'Asia/Kolkata',
@@ -481,6 +483,32 @@ abstract final class SeedData {
       updatedAt: now.subtract(const Duration(days: 30)),
     );
 
+    final directAsha = Group(
+      id: 'grp_direct_asha',
+      kind: GroupKind.direct,
+      name: 'Aarav Sharma & Asha Patel',
+      type: GroupType.friends,
+      emoji: '💬',
+      description: '',
+      status: GroupStatus.active,
+      createdById: demoUserId,
+      createdAt: now.subtract(const Duration(days: 5)),
+      updatedAt: now.subtract(const Duration(hours: 2)),
+    );
+
+    final directBilal = Group(
+      id: 'grp_direct_bilal',
+      kind: GroupKind.direct,
+      name: 'Aarav Sharma & Bilal Khan',
+      type: GroupType.friends,
+      emoji: '💬',
+      description: '',
+      status: GroupStatus.active,
+      createdById: demoUserId,
+      createdAt: now.subtract(const Duration(days: 7)),
+      updatedAt: now.subtract(const Duration(days: 1)),
+    );
+
     final members = [
       // Goa members (ordered deterministically by joinedAt)
       GroupMember(
@@ -561,6 +589,46 @@ abstract final class SeedData {
         status: MemberStatus.active,
         joinedAt: now.subtract(const Duration(days: 49)),
       ),
+
+      // 1-to-1 Direct Split: Aarav <-> Asha
+      GroupMember(
+        id: 'gm_dir_asha_aarav',
+        groupId: 'grp_direct_asha',
+        userId: demoUserId,
+        displayNameSnapshot: 'Aarav Sharma',
+        role: MemberRole.owner,
+        status: MemberStatus.active,
+        joinedAt: now.subtract(const Duration(days: 5)),
+      ),
+      GroupMember(
+        id: 'gm_dir_asha_asha',
+        groupId: 'grp_direct_asha',
+        userId: ashaId,
+        displayNameSnapshot: 'Asha Patel',
+        role: MemberRole.member,
+        status: MemberStatus.active,
+        joinedAt: now.subtract(const Duration(days: 5)),
+      ),
+
+      // 1-to-1 Direct Split: Aarav <-> Bilal
+      GroupMember(
+        id: 'gm_dir_bilal_aarav',
+        groupId: 'grp_direct_bilal',
+        userId: demoUserId,
+        displayNameSnapshot: 'Aarav Sharma',
+        role: MemberRole.owner,
+        status: MemberStatus.active,
+        joinedAt: now.subtract(const Duration(days: 7)),
+      ),
+      GroupMember(
+        id: 'gm_dir_bilal_bilal',
+        groupId: 'grp_direct_bilal',
+        userId: bilalId,
+        displayNameSnapshot: 'Bilal Khan',
+        role: MemberRole.member,
+        status: MemberStatus.active,
+        joinedAt: now.subtract(const Duration(days: 7)),
+      ),
     ];
 
     final goaOrdered = SplitCalculator.orderMembers(
@@ -604,6 +672,30 @@ abstract final class SeedData {
         SplitParticipantInput(memberId: 'gm_flat_bilal', percentBp: 5000),
       ],
       orderedGroupMembers: flatOrdered,
+    );
+
+    final directAshaOrdered = SplitCalculator.orderMembers(
+      members.where((m) => m.groupId == 'grp_direct_asha'),
+    );
+    final directAshaExpSplits = SplitCalculator.computeSplits(
+      totalPaise: 120000, // ₹1,200 Dinner split -> Aarav owes ₹600
+      splitType: SplitType.equal,
+      inputs: directAshaOrdered
+          .map((m) => SplitParticipantInput(memberId: m.id))
+          .toList(),
+      orderedGroupMembers: directAshaOrdered,
+    );
+
+    final directBilalOrdered = SplitCalculator.orderMembers(
+      members.where((m) => m.groupId == 'grp_direct_bilal'),
+    );
+    final directBilalExpSplits = SplitCalculator.computeSplits(
+      totalPaise: 90000, // ₹900 Movie & snacks -> Aarav is owed ₹450
+      splitType: SplitType.equal,
+      inputs: directBilalOrdered
+          .map((m) => SplitParticipantInput(memberId: m.id))
+          .toList(),
+      orderedGroupMembers: directBilalOrdered,
     );
 
     final expenses = [
@@ -677,6 +769,44 @@ abstract final class SeedData {
         splits: flatExp1Splits,
         createdAt: now.subtract(const Duration(days: 4)),
         updatedAt: now.subtract(const Duration(days: 4)),
+      ),
+      Expense(
+        id: 'exp_dir_asha_1',
+        groupId: 'grp_direct_asha',
+        title: 'Dinner at Spice Route',
+        totalPaise: 120000,
+        splitType: SplitType.equal,
+        categoryId: 'cat_food',
+        expenseDate: ymdDaysAgo(0),
+        note: 'Evening catch-up',
+        createdById: 'gm_dir_asha_asha',
+        version: 1,
+        idempotencyKey: 'seed_exp_dir_asha_1',
+        payers: const [
+          ExpensePayer(memberId: 'gm_dir_asha_asha', paidPaise: 120000),
+        ],
+        splits: directAshaExpSplits,
+        createdAt: now.subtract(const Duration(hours: 2)),
+        updatedAt: now.subtract(const Duration(hours: 2)),
+      ),
+      Expense(
+        id: 'exp_dir_bilal_1',
+        groupId: 'grp_direct_bilal',
+        title: 'Movie tickets & snacks',
+        totalPaise: 90000,
+        splitType: SplitType.equal,
+        categoryId: 'cat_entertainment',
+        expenseDate: ymdDaysAgo(1),
+        note: 'Weekend show',
+        createdById: 'gm_dir_bilal_aarav',
+        version: 1,
+        idempotencyKey: 'seed_exp_dir_bilal_1',
+        payers: const [
+          ExpensePayer(memberId: 'gm_dir_bilal_aarav', paidPaise: 90000),
+        ],
+        splits: directBilalExpSplits,
+        createdAt: now.subtract(const Duration(days: 1)),
+        updatedAt: now.subtract(const Duration(days: 1)),
       ),
     ];
 
@@ -828,7 +958,7 @@ abstract final class SeedData {
       contacts: contacts,
       loans: loans,
       loanPayments: loanPayments,
-      groups: [goaGroup, flatGroup, potluckGroup],
+      groups: [goaGroup, flatGroup, potluckGroup, directAsha, directBilal],
       groupMembers: members,
       groupInvites: invites,
       expenses: expenses,

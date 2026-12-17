@@ -244,7 +244,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Across active groups',
+                          'Across active splits',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -287,7 +287,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Across active groups',
+                          'Across active splits',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -297,13 +297,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ],
             ),
             const SizedBox(height: 18),
-            // Top active groups
+            // Top active shared splits
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
                   child: Text(
-                    'Active groups',
+                    'Active shared splits',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleLarge,
@@ -311,7 +311,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
                 TextButton(
                   onPressed: () => context.go('/groups'),
-                  child: const Text('All groups'),
+                  child: const Text('See all'),
                 ),
               ],
             ),
@@ -321,10 +321,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 onTap: () => context.push('/groups/new'),
                 child: Row(
                   children: [
-                    Icon(Icons.groups_rounded, color: Theme.of(context).colorScheme.primary),
+                    Icon(Icons.people_alt_rounded, color: Theme.of(context).colorScheme.primary),
                     const SizedBox(width: 12),
                     const Expanded(
-                      child: Text('No active groups yet. Tap to create one.'),
+                      child: Text('No shared splits yet. Tap to start one.'),
                     ),
                     const Icon(Icons.add_rounded),
                   ],
@@ -353,10 +353,21 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 color: Theme.of(context).colorScheme.secondary,
                                 borderRadius: BorderRadius.circular(13),
                               ),
-                              child: Text(
-                                g.group.emoji,
-                                style: const TextStyle(fontSize: 21),
-                              ),
+                              child: g.group.isDirect
+                                  ? Text(
+                                      g.peerInitials,
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 15,
+                                      ),
+                                    )
+                                  : Text(
+                                      g.group.emoji,
+                                      style: const TextStyle(fontSize: 21),
+                                    ),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
@@ -364,7 +375,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    g.group.name,
+                                    g.displayTitle,
                                     overflow: TextOverflow.ellipsis,
                                     style: Theme.of(context).textTheme.titleMedium,
                                   ),
@@ -402,7 +413,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
                 TextButton(
                   onPressed: () => context.go('/groups'),
-                  child: const Text('All groups'),
+                  child: const Text('See all'),
                 ),
               ],
             ),

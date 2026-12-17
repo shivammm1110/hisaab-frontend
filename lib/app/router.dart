@@ -9,6 +9,7 @@ import '../ui/screens/auth/register_screen.dart';
 import '../ui/screens/auth/reset_password_screen.dart';
 import '../ui/screens/auth/verify_screen.dart';
 import '../ui/screens/dashboard/dashboard_screen.dart';
+import '../ui/screens/groups/direct_split_create_screen.dart';
 import '../ui/screens/groups/group_activity_screen.dart';
 import '../ui/screens/groups/group_balances_screen.dart';
 import '../ui/screens/groups/group_create_screen.dart';
@@ -181,12 +182,20 @@ final routerProvider = Provider<GoRouter>((ref) {
             ),
           ),
           GoRoute(
+            path: '/shared',
+            redirect: (_, _) => '/groups',
+          ),
+          GoRoute(
             path: '/groups',
             builder: (_, _) => const GroupsListScreen(),
           ),
           GoRoute(
             path: '/groups/new',
             builder: (_, _) => const GroupCreateScreen(),
+          ),
+          GoRoute(
+            path: '/groups/new-direct',
+            builder: (_, _) => const DirectSplitCreateScreen(),
           ),
           GoRoute(
             path: '/groups/:groupId',

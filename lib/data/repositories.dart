@@ -79,6 +79,8 @@ class GroupListItem {
     required this.members,
     required this.totalSpentPaise,
     required this.callerNetPaise,
+    this.latestExpenseTitle,
+    this.latestActivityAt,
   });
 
   final Group group;
@@ -86,6 +88,25 @@ class GroupListItem {
   final List<GroupMember> members;
   final int totalSpentPaise;
   final int callerNetPaise;
+  final String? latestExpenseTitle;
+  final DateTime? latestActivityAt;
+
+  GroupMember? get peerMember {
+    for (final m in members) {
+      if (m.id != callerMember.id && m.isActive) return m;
+    }
+    for (final m in members) {
+      if (m.id != callerMember.id) return m;
+    }
+    return null;
+  }
+
+  String get displayTitle =>
+      group.isDirect ? (peerMember?.displayName ?? group.name) : group.name;
+
+  String get peerInitials => peerMember?.initials ?? group.emoji;
+
+  DateTime get effectiveActivityAt => latestActivityAt ?? group.updatedAt;
 }
 
 class GroupDetailData {
@@ -110,6 +131,21 @@ class GroupDetailData {
   final List<SettlementSuggestion> settlementPlan;
   final List<GroupInvite> invites;
   final List<GroupActivity> activities;
+
+  GroupMember? get peerMember {
+    for (final m in members) {
+      if (m.id != callerMember.id && m.isActive) return m;
+    }
+    for (final m in members) {
+      if (m.id != callerMember.id) return m;
+    }
+    return null;
+  }
+
+  String get displayTitle =>
+      group.isDirect ? (peerMember?.displayName ?? group.name) : group.name;
+
+  String get peerInitials => peerMember?.initials ?? group.emoji;
 }
 
 class PersonalMonthSummary {
@@ -398,7 +434,11 @@ abstract interface class LoanRepository {
 }
 
 abstract interface class GroupRepository {
-  List<GroupListItem> listGroups({GroupStatus? status, String? search});
+  List<GroupListItem> listGroups({
+    GroupStatus? status,
+    GroupKind? kind,
+    String? search,
+  });
   GroupDetailData getGroupDetail(String groupId);
   Expense getExpenseDetail(String groupId, String expenseId);
 
@@ -406,6 +446,7 @@ abstract interface class GroupRepository {
     required String name,
     required GroupType type,
     required String emoji,
+    GroupKind kind = GroupKind.group,
     String description = '',
     String? startsOn,
     String? endsOn,
@@ -554,6 +595,7 @@ abstract interface class NotificationRepository {
   int unreadCount();
   Future<void> markRead(String notificationId);
   Future<void> markAllRead();
+  Future<void> deleteNotification(String notificationId);
   Future<void> refresh();
 }
 

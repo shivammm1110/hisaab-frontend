@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import '../domain/errors.dart';
 import '../domain/models.dart';
 import 'api_client.dart';
@@ -17,10 +20,32 @@ class ApiNotificationRepository implements NotificationRepository {
 
   List<NotificationItem> _items = [];
   int _unreadCount = 0;
+  int _lastTotalCount = 0;
+  String? _lastLatestId;
+
+  int get totalCount => _lastTotalCount;
+  String? get latestId => _lastLatestId;
 
   void clear() {
     _items = [];
     _unreadCount = 0;
+    _lastTotalCount = 0;
+    _lastLatestId = null;
+  }
+
+  void _updateSyncSnapshot() {
+    _lastTotalCount = _items.length;
+    if (_items.isEmpty) {
+      _lastLatestId = null;
+      return;
+    }
+    var latest = _items.first;
+    for (final item in _items.skip(1)) {
+      if (item.createdAt.isAfter(latest.createdAt)) {
+        latest = item;
+      }
+    }
+    _lastLatestId = latest.id;
   }
 
   bool loadFromCache() {
@@ -30,6 +55,7 @@ class ApiNotificationRepository implements NotificationRepository {
     if (cached == null) return false;
     _unreadCount = cached.unreadCount;
     _items = List<NotificationItem>.from(cached.items);
+    _updateSyncSnapshot();
     return true;
   }
 
@@ -72,7 +98,81 @@ class ApiNotificationRepository implements NotificationRepository {
 
     _items = loaded;
     _unreadCount = serverUnread;
+    _updateSyncSnapshot();
     _persistCache();
+  }
+
+  Future<({bool changed, String? reason})> syncIfChanged() async {
+    final actor = _getCurrentUser();
+    if (actor == null) {
+      clear();
+      return (changed: false, reason: null);
+    }
+
+    final res = await _client.getJson('/api/v1/notifications/unread-count');
+    final data = res['data'] as Map<String, dynamic>? ?? const {};
+    final nextUnread = (data['unreadCount'] as num?)?.toInt() ?? 0;
+    final nextTotal = (data['totalCount'] as num?)?.toInt() ?? 0;
+    final nextLatestId = data['latestId'] as String?;
+
+    if (nextUnread != _unreadCount ||
+        nextTotal != _lastTotalCount ||
+        nextLatestId != _lastLatestId) {
+      await syncFromServer();
+      return (changed: true, reason: 'polled');
+    }
+    return (changed: false, reason: null);
+  }
+
+  Stream<({int unreadCount, int totalCount, String? latestId, String? reason})>
+      watchLiveEvents() async* {
+    if (_getCurrentUser() == null) return;
+    final streamed = await _client.openEventStream('/api/v1/notifications/stream');
+    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+      return;
+    }
+
+    String? currentEvent;
+    final dataBuffer = StringBuffer();
+
+    await for (final line
+        in streamed.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+      if (_getCurrentUser() == null) break;
+      if (line.isEmpty) {
+        if (dataBuffer.isNotEmpty) {
+          final rawData = dataBuffer.toString().trim();
+          dataBuffer.clear();
+          final eventName = currentEvent;
+          currentEvent = null;
+          if (eventName == null || eventName == 'notifications') {
+            try {
+              final decoded = jsonDecode(rawData);
+              if (decoded is Map<String, dynamic>) {
+                yield (
+                  unreadCount: (decoded['unreadCount'] as num?)?.toInt() ?? 0,
+                  totalCount: (decoded['totalCount'] as num?)?.toInt() ?? 0,
+                  latestId: decoded['latestId'] as String?,
+                  reason: decoded['reason'] as String?,
+                );
+              }
+            } catch (_) {
+              // Ignore malformed keepalive/partial event payloads.
+            }
+          }
+        } else {
+          currentEvent = null;
+        }
+        continue;
+      }
+
+      if (line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        currentEvent = line.substring(6).trim();
+      } else if (line.startsWith('data:')) {
+        if (dataBuffer.isNotEmpty) dataBuffer.write('\n');
+        dataBuffer.write(line.substring(5).trimLeft());
+      }
+    }
   }
 
   UserProfile _requireActor() {
@@ -130,6 +230,30 @@ class ApiNotificationRepository implements NotificationRepository {
       for (final item in _items)
         item.isUnread ? item.copyWith(readAt: now) : item,
     ];
+    _updateSyncSnapshot();
+    _persistCache();
+  }
+
+  @override
+  Future<void> deleteNotification(String notificationId) async {
+    _requireActor();
+    try {
+      final res =
+          await _client.deleteJson('/api/v1/notifications/$notificationId');
+      final data = res['data'] as Map<String, dynamic>? ?? const {};
+      _items.removeWhere((n) => n.id == notificationId);
+      if (data['unreadCount'] is num) {
+        _unreadCount = (data['unreadCount'] as num).toInt();
+      } else {
+        _unreadCount = _items.where((n) => n.isUnread).length;
+      }
+    } on AppException catch (e) {
+      if (e.code != AppErrorCode.notFound) rethrow;
+      // Already deleted (for example, after its group was deleted); drop locally.
+      _items.removeWhere((n) => n.id == notificationId);
+      _unreadCount = _items.where((n) => n.isUnread).length;
+    }
+    _updateSyncSnapshot();
     _persistCache();
   }
 

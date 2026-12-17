@@ -29,9 +29,21 @@ class _GroupActivityScreenState extends ConsumerState<GroupActivityScreen> {
       groupId: widget.groupId,
       activeTab: GroupSectionTab.activity,
       builder: (context, detail) {
+        final filters = detail.group.isDirect
+            ? const ['All', 'Expense', 'Settlement']
+            : const [
+                'All',
+                'Expense',
+                'Settlement',
+                'Member',
+                'Group',
+                'Invite',
+              ];
+        final activeFilter =
+            filters.contains(_filterGroup) ? _filterGroup : 'All';
         final items = detail.activities.where((a) {
-          if (_filterGroup == 'All') return true;
-          return a.action.filterGroup == _filterGroup;
+          if (activeFilter == 'All') return true;
+          return a.action.filterGroup == activeFilter;
         }).toList();
 
         return Column(
@@ -41,19 +53,12 @@ class _GroupActivityScreenState extends ConsumerState<GroupActivityScreen> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final f in const [
-                    'All',
-                    'Expense',
-                    'Settlement',
-                    'Member',
-                    'Group',
-                    'Invite',
-                  ])
+                  for (final f in filters)
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ChoiceChip(
                         label: Text(f),
-                        selected: _filterGroup == f,
+                        selected: activeFilter == f,
                         onSelected: (_) => setState(() => _filterGroup = f),
                       ),
                     ),

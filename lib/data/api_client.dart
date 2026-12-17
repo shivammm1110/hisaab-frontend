@@ -303,6 +303,23 @@ class HisaabApiClient {
     return _request('DELETE', path, body: body, extraHeaders: headers);
   }
 
+  /// Opens a streaming Server-Sent Events (SSE) HTTP connection with auth
+  /// cookies and native `Origin` header attached.
+  Future<http.StreamedResponse> openEventStream(String path) async {
+    final targetBaseUrl = await _resolveEffectiveBaseUrl();
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
+    final uri = Uri.parse('$targetBaseUrl$normalizedPath');
+    final request = http.Request('GET', uri);
+    request.headers['Accept'] = 'text/event-stream';
+    request.headers['Cache-Control'] = 'no-cache';
+    if (!kIsWeb) request.headers['Origin'] = _nativeOrigin;
+    if (_cookies.isNotEmpty) {
+      request.headers['Cookie'] =
+          _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    }
+    return _http.send(request).timeout(_timeout);
+  }
+
   Future<Map<String, dynamic>> _request(
     String method,
     String path, {

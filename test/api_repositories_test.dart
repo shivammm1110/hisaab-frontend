@@ -670,6 +670,17 @@ void main() {
           });
         }
 
+        if (path == '/api/v1/notifications/unread-count' && req.method == 'GET') {
+          return utf8Json({
+            'data': {
+              'unreadCount': unread,
+              'totalCount': 1,
+              'latestId': 'ntf_1',
+            },
+            'meta': {},
+          });
+        }
+
         if (path == '/api/v1/notifications' && req.method == 'GET') {
           return utf8Json({
             'data': {
@@ -691,6 +702,14 @@ void main() {
               'unreadCount': unread,
             },
             'meta': {'nextCursor': null},
+          });
+        }
+
+        if (path == '/api/v1/notifications/ntf_1' && req.method == 'DELETE') {
+          unread = 0;
+          return utf8Json({
+            'data': {'deleted': true, 'id': 'ntf_1', 'unreadCount': 0},
+            'meta': {},
           });
         }
 
@@ -819,6 +838,10 @@ void main() {
       expect(clearedPending, true);
 
       await notificationRepo.markRead('ntf_1');
+      expect(notificationRepo.unreadCount(), 0);
+      expect((await notificationRepo.syncIfChanged()).changed, isFalse);
+      await notificationRepo.deleteNotification('ntf_1');
+      expect(notificationRepo.listNotifications(), isEmpty);
       expect(notificationRepo.unreadCount(), 0);
       expect(reportRepo.exportFullAccountJson(), contains('aarav@example.com'));
     });
@@ -1666,6 +1689,202 @@ APP_ENV=staging
       expect(cache.loadPersonal('usr_cache_1'), isNull);
       expect(cache.loadGroups('usr_cache_1'), isNull);
       expect(cache.loadNotifications('usr_cache_1'), isNull);
+    });
+
+    test('ApiGroupRepository supports direct 1-to-1 split creation, latestExpenseTitle & kind filtering', () async {
+      SharedPreferences.setMockInitialValues({
+        'hisaab_api_cookies_v1': jsonEncode({
+          'better-auth.session_token': 'dir_tok',
+        }),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalApiCache(prefs);
+      Map<String, dynamic>? lastCreateBody;
+
+      const userDto = {
+        'id': 'usr_dir_1',
+        'name': 'Shivam Singh',
+        'email': 'shivam@example.com',
+        'emailVerified': true,
+        'timezone': 'Asia/Kolkata',
+        'theme': 'light',
+        'currency': 'INR',
+        'createdAt': '2026-12-17T10:00:00.000Z',
+        'updatedAt': '2026-12-17T10:00:00.000Z',
+      };
+      const directGroupDto = {
+        'id': 'grp_dir_1',
+        'kind': 'direct',
+        'name': 'Shivam Singh & Ananya Sharma',
+        'type': 'friends',
+        'emoji': '💬',
+        'description': '',
+        'currency': 'INR',
+        'status': 'active',
+        'startsOn': null,
+        'endsOn': null,
+        'createdById': 'usr_dir_1',
+        'createdAt': '2026-12-17T10:00:00.000Z',
+        'updatedAt': '2026-12-17T11:00:00.000Z',
+      };
+      const m1Dto = {
+        'id': 'gm_dir_1',
+        'groupId': 'grp_dir_1',
+        'userId': 'usr_dir_1',
+        'displayName': 'Shivam Singh',
+        'role': 'owner',
+        'status': 'active',
+        'joinedAt': '2026-12-17T10:00:00.000Z',
+        'leftAt': null,
+      };
+      const m2Dto = {
+        'id': 'gm_dir_2',
+        'groupId': 'grp_dir_1',
+        'userId': 'usr_dir_2',
+        'displayName': 'Ananya Sharma',
+        'role': 'member',
+        'status': 'active',
+        'joinedAt': '2026-12-17T10:00:01.000Z',
+        'leftAt': null,
+      };
+
+      final mockHttp = MockClient((req) async {
+        final path = req.url.path;
+        if (path == '/api/v1/me' && req.method == 'GET') {
+          return http.Response(
+            jsonEncode({'data': userDto, 'meta': {}}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (path == '/api/v1/groups' && req.method == 'POST') {
+          lastCreateBody = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'group': directGroupDto,
+                'callerMember': m1Dto,
+                'members': [m1Dto, m2Dto],
+                'balances': {
+                  'groupTotalPaise': 0,
+                  'outstandingPaise': 0,
+                  'members': [],
+                },
+                'recentActivities': [],
+              },
+              'meta': {},
+            }),
+            201,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (path == '/api/v1/groups/grp_dir_1/sync' && req.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'group': directGroupDto,
+                'callerMember': m1Dto,
+                'members': [m1Dto, m2Dto],
+                'balances': {
+                  'groupTotalPaise': 90000,
+                  'outstandingPaise': 45000,
+                  'members': [
+                    {
+                      'memberId': 'gm_dir_1',
+                      'paidPaise': 90000,
+                      'owedPaise': 45000,
+                      'outSettlementPaise': 0,
+                      'inSettlementPaise': 0,
+                      'netPaise': 45000,
+                      'contributionPercent': 100.0,
+                    },
+                    {
+                      'memberId': 'gm_dir_2',
+                      'paidPaise': 0,
+                      'owedPaise': 45000,
+                      'outSettlementPaise': 0,
+                      'inSettlementPaise': 0,
+                      'netPaise': -45000,
+                      'contributionPercent': 0.0,
+                    },
+                  ],
+                  'settlementPlan': [],
+                },
+                'expenses': [
+                  {
+                    'id': 'exp_dir_1',
+                    'groupId': 'grp_dir_1',
+                    'title': 'Movie tickets & snacks',
+                    'totalPaise': 90000,
+                    'splitType': 'equal',
+                    'categoryId': 'cat_entertainment',
+                    'expenseDate': '2026-12-17',
+                    'note': '',
+                    'createdById': 'gm_dir_1',
+                    'updatedById': null,
+                    'version': 1,
+                    'payers': [
+                      {'memberId': 'gm_dir_1', 'paidPaise': 90000},
+                    ],
+                    'splits': [
+                      {'memberId': 'gm_dir_1', 'owedPaise': 45000},
+                      {'memberId': 'gm_dir_2', 'owedPaise': 45000},
+                    ],
+                    'createdAt': '2026-12-17T10:30:00.000Z',
+                    'updatedAt': '2026-12-17T10:30:00.000Z',
+                    'deletedAt': null,
+                  },
+                ],
+                'settlements': [],
+                'invites': [],
+                'activities': [],
+              },
+              'meta': {},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response(jsonEncode({'error': {'message': 'Not found'}}), 404);
+      });
+
+      final client = HisaabApiClient(
+        prefs: prefs,
+        httpClient: mockHttp,
+        initialBaseUrl: 'http://localhost:3000',
+      );
+      final auth = ApiAuthRepository(
+        client: client,
+        shadowDb: LocalHisaabDatabase.inMemory(),
+        cache: cache,
+      );
+      await auth.restoreSession();
+
+      final groupRepo = ApiGroupRepository(
+        client: client,
+        getCurrentUser: () => auth.currentUser,
+        cache: cache,
+      );
+      final created = await groupRepo.createGroup(
+        kind: GroupKind.direct,
+        name: '',
+        type: GroupType.friends,
+        emoji: '💬',
+        memberUserIds: const ['usr_dir_2'],
+      );
+      expect(lastCreateBody?['kind'], 'direct');
+      expect(created.isDirect, isTrue);
+
+      final directItems = groupRepo.listGroups(kind: GroupKind.direct);
+      expect(directItems, hasLength(1));
+      expect(directItems.first.displayTitle, 'Ananya Sharma');
+      expect(directItems.first.peerInitials, 'AS');
+      expect(
+        directItems.first.latestExpenseTitle,
+        'Movie tickets & snacks',
+      );
+      expect(directItems.first.callerNetPaise, 45000);
+      expect(groupRepo.listGroups(kind: GroupKind.group), isEmpty);
     });
   });
 }

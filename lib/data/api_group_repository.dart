@@ -325,19 +325,30 @@ class ApiGroupRepository implements GroupRepository {
   }
 
   @override
-  List<GroupListItem> listGroups({GroupStatus? status, String? search}) {
+  List<GroupListItem> listGroups({
+    GroupStatus? status,
+    GroupKind? kind,
+    String? search,
+  }) {
     _requireActor();
     final q = search?.trim().toLowerCase() ?? '';
     return _groupList.where((item) {
       if (status != null && item.group.status != status) return false;
-      if (q.isNotEmpty &&
-          !item.group.name.toLowerCase().contains(q) &&
-          !item.group.description.toLowerCase().contains(q)) {
-        return false;
+      if (kind != null && item.group.kind != kind) return false;
+      if (q.isNotEmpty) {
+        final inTitle = item.displayTitle.toLowerCase().contains(q) ||
+            item.group.name.toLowerCase().contains(q) ||
+            item.group.description.toLowerCase().contains(q);
+        final inExpense =
+            (item.latestExpenseTitle ?? '').toLowerCase().contains(q);
+        final inMembers = item.members.any(
+          (m) => m.displayName.toLowerCase().contains(q),
+        );
+        if (!inTitle && !inExpense && !inMembers) return false;
       }
       return true;
     }).toList()
-      ..sort((a, b) => b.group.updatedAt.compareTo(a.group.updatedAt));
+      ..sort((a, b) => b.effectiveActivityAt.compareTo(a.effectiveActivityAt));
   }
 
   @override
@@ -364,6 +375,7 @@ class ApiGroupRepository implements GroupRepository {
     required String name,
     required GroupType type,
     required String emoji,
+    GroupKind kind = GroupKind.group,
     String description = '',
     String? startsOn,
     String? endsOn,
@@ -372,18 +384,27 @@ class ApiGroupRepository implements GroupRepository {
   }) async {
     _requireActor();
     final cleanName = name.trim();
-    if (cleanName.isEmpty || cleanName.length > 60) {
+    if (kind == GroupKind.group &&
+        (cleanName.isEmpty || cleanName.length > 60)) {
       throw AppException(
         AppErrorCode.validationFailed,
         'Group name must be 1–60 characters.',
         field: 'name',
       );
     }
+    if (kind == GroupKind.direct && memberUserIds.length != 1) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Select 1 registered friend to start a 1-to-1 split.',
+        field: 'memberUserIds',
+      );
+    }
 
     final res = await _client.postJson(
       '/api/v1/groups',
       body: {
-        'name': cleanName,
+        'kind': kind.name,
+        if (cleanName.isNotEmpty) 'name': cleanName,
         'type': type.name,
         if (emoji.trim().isNotEmpty) 'emoji': emoji.trim(),
         'description': description.trim(),
@@ -852,12 +873,33 @@ class ApiGroupRepository implements GroupRepository {
   void _upsertGroupListItemFromDetail(GroupDetailData detail) {
     final callerNet =
         detail.balances.byMemberId(detail.callerMember.id)?.netPaise ?? 0;
+    final liveExpenses = detail.expenses.where((e) => !e.isDeleted).toList()
+      ..sort((a, b) {
+        final d = b.expenseDate.compareTo(a.expenseDate);
+        if (d != 0) return d;
+        return b.createdAt.compareTo(a.createdAt);
+      });
+    var latestActivityAt = detail.group.updatedAt;
+    for (final e in liveExpenses) {
+      if (e.createdAt.isAfter(latestActivityAt)) {
+        latestActivityAt = e.createdAt;
+      }
+    }
+    for (final s in detail.settlements) {
+      if (s.isDeleted) continue;
+      final t = s.updatedAt ?? s.createdAt;
+      if (t.isAfter(latestActivityAt)) {
+        latestActivityAt = t;
+      }
+    }
     final item = GroupListItem(
       group: detail.group,
       callerMember: detail.callerMember,
       members: detail.members.where((m) => m.isActive).toList(),
       totalSpentPaise: detail.balances.groupTotalPaise,
       callerNetPaise: callerNet,
+      latestExpenseTitle: liveExpenses.isNotEmpty ? liveExpenses.first.title : null,
+      latestActivityAt: latestActivityAt,
     );
     final idx = _groupList.indexWhere((g) => g.group.id == detail.group.id);
     if (idx >= 0) {
@@ -876,12 +918,18 @@ class ApiGroupRepository implements GroupRepository {
           .toList(),
       totalSpentPaise: (json['totalSpentPaise'] as num).toInt(),
       callerNetPaise: (json['callerNetPaise'] as num).toInt(),
+      latestExpenseTitle: json['latestExpenseTitle'] as String?,
+      latestActivityAt: json['latestActivityAt'] != null
+          ? DateTime.parse(json['latestActivityAt'] as String).toUtc()
+          : null,
     );
   }
 
   static Group _groupFromDto(Map<String, dynamic> json) {
     return Group(
       id: json['id'] as String,
+      kind: GroupKind.values.asNameMap()[json['kind'] as String?] ??
+          GroupKind.group,
       name: json['name'] as String,
       type: GroupType.values.byName(json['type'] as String),
       emoji: (json['emoji'] as String?) ?? '✨',

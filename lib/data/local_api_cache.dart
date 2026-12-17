@@ -237,6 +237,8 @@ class LocalApiCache {
         'members': item.members.map((m) => m.toJson()).toList(),
         'totalSpentPaise': item.totalSpentPaise,
         'callerNetPaise': item.callerNetPaise,
+        'latestExpenseTitle': item.latestExpenseTitle,
+        'latestActivityAt': item.latestActivityAt?.toUtc().toIso8601String(),
       };
 
   static GroupListItem _groupListItemFromJson(Map<String, dynamic> json) =>
@@ -252,6 +254,10 @@ class LocalApiCache {
             .toList(),
         totalSpentPaise: (json['totalSpentPaise'] as num).toInt(),
         callerNetPaise: (json['callerNetPaise'] as num).toInt(),
+        latestExpenseTitle: json['latestExpenseTitle'] as String?,
+        latestActivityAt: json['latestActivityAt'] != null
+            ? DateTime.parse(json['latestActivityAt'] as String).toUtc()
+            : null,
       );
 
   static Map<String, dynamic> _groupDetailToJson(GroupDetailData detail) => {

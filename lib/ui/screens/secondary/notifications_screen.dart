@@ -227,7 +227,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                         onTap: () async {
                           final n = grouped[day]![i];
                           try {
-                            await repo.markRead(n.id);
+                            await repo.deleteNotification(n.id);
                             ref.read(dataRevisionProvider.notifier).bump();
                           } catch (e) {
                             if (context.mounted) showAppError(context, e);

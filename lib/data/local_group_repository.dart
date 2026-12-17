@@ -19,7 +19,11 @@ class LocalGroupRepository implements GroupRepository {
   static final _rng = Random.secure();
 
   @override
-  List<GroupListItem> listGroups({GroupStatus? status, String? search}) {
+  List<GroupListItem> listGroups({
+    GroupStatus? status,
+    GroupKind? kind,
+    String? search,
+  }) {
     final actor = _db.requireUser();
     final q = search?.trim().toLowerCase() ?? '';
     final items = <GroupListItem>[];
@@ -27,7 +31,7 @@ class LocalGroupRepository implements GroupRepository {
     for (final g in _db.groups) {
       if (g.isDeleted) continue;
       if (status != null && g.status != status) continue;
-      if (q.isNotEmpty && !g.name.toLowerCase().contains(q)) continue;
+      if (kind != null && g.kind != kind) continue;
 
       GroupMember? caller;
       final groupMembers = <GroupMember>[];
@@ -43,10 +47,34 @@ class LocalGroupRepository implements GroupRepository {
 
       final liveExpenses = _db.expenses
           .where((e) => e.groupId == g.id && !e.isDeleted)
-          .toList();
+          .toList()
+        ..sort((a, b) {
+          final d = b.expenseDate.compareTo(a.expenseDate);
+          if (d != 0) return d;
+          return b.createdAt.compareTo(a.createdAt);
+        });
       final liveSettlements = _db.settlements
           .where((s) => s.groupId == g.id && !s.isDeleted)
           .toList();
+
+      var latestActivityAt = g.updatedAt;
+      for (final e in liveExpenses) {
+        if (e.createdAt.isAfter(latestActivityAt)) {
+          latestActivityAt = e.createdAt;
+        }
+      }
+      for (final s in liveSettlements) {
+        final t = s.updatedAt ?? s.createdAt;
+        if (t.isAfter(latestActivityAt)) {
+          latestActivityAt = t;
+        }
+      }
+
+      final orderedActive = SplitCalculator.orderMembers(
+        groupMembers.where((m) => m.isActive),
+      );
+      final latestExpenseTitle =
+          liveExpenses.isNotEmpty ? liveExpenses.first.title : null;
 
       final balances = BalanceCalculator.compute(
         members: groupMembers,
@@ -55,20 +83,31 @@ class LocalGroupRepository implements GroupRepository {
       );
       final callerBalance = balances.byMemberId(caller.id);
 
-      items.add(
-        GroupListItem(
-          group: g,
-          callerMember: caller,
-          members: SplitCalculator.orderMembers(
-            groupMembers.where((m) => m.isActive),
-          ),
-          totalSpentPaise: balances.groupTotalPaise,
-          callerNetPaise: callerBalance?.netPaise ?? 0,
-        ),
+      final item = GroupListItem(
+        group: g,
+        callerMember: caller,
+        members: orderedActive,
+        totalSpentPaise: balances.groupTotalPaise,
+        callerNetPaise: callerBalance?.netPaise ?? 0,
+        latestExpenseTitle: latestExpenseTitle,
+        latestActivityAt: latestActivityAt,
       );
+
+      if (q.isNotEmpty) {
+        final inTitle = item.displayTitle.toLowerCase().contains(q) ||
+            g.name.toLowerCase().contains(q) ||
+            g.description.toLowerCase().contains(q);
+        final inExpense = (latestExpenseTitle ?? '').toLowerCase().contains(q);
+        final inMembers = orderedActive.any(
+          (m) => m.displayName.toLowerCase().contains(q),
+        );
+        if (!inTitle && !inExpense && !inMembers) continue;
+      }
+
+      items.add(item);
     }
 
-    items.sort((a, b) => b.group.updatedAt.compareTo(a.group.updatedAt));
+    items.sort((a, b) => b.effectiveActivityAt.compareTo(a.effectiveActivityAt));
     return items;
   }
 
@@ -141,6 +180,7 @@ class LocalGroupRepository implements GroupRepository {
     required String name,
     required GroupType type,
     required String emoji,
+    GroupKind kind = GroupKind.group,
     String description = '',
     String? startsOn,
     String? endsOn,
@@ -148,8 +188,19 @@ class LocalGroupRepository implements GroupRepository {
     List<String> placeholderMemberNames = const [],
   }) async {
     final actor = _db.requireUser();
+    final uniqueMemberUserIds =
+        memberUserIds.where((id) => id != actor.id).toSet().toList();
     final cleanName = name.trim();
-    if (cleanName.isEmpty || cleanName.length > 60) {
+
+    if (kind == GroupKind.direct) {
+      if (uniqueMemberUserIds.length != 1 || placeholderMemberNames.isNotEmpty) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'Select 1 registered friend to start a 1-to-1 split.',
+          field: 'memberUserIds',
+        );
+      }
+    } else if (cleanName.isEmpty || cleanName.length > 60) {
       throw AppException(
         AppErrorCode.validationFailed,
         'Group name must be 1–60 characters.',
@@ -173,17 +224,77 @@ class LocalGroupRepository implements GroupRepository {
     }
 
     return _db.runTransaction(() {
+      if (kind == GroupKind.direct) {
+        final friendId = uniqueMemberUserIds.first;
+        for (var i = 0; i < _db.groups.length; i++) {
+          final existing = _db.groups[i];
+          if (existing.isDeleted || !existing.isDirect) continue;
+          final hasActor = _db.groupMembers.any(
+            (m) =>
+                m.groupId == existing.id &&
+                m.userId == actor.id &&
+                m.isActive,
+          );
+          final hasFriend = _db.groupMembers.any(
+            (m) =>
+                m.groupId == existing.id &&
+                m.userId == friendId &&
+                m.isActive,
+          );
+          if (hasActor && hasFriend) {
+            if (existing.isArchived) {
+              final reactivated = existing.copyWith(
+                status: GroupStatus.active,
+                updatedAt: DateTime.now().toUtc(),
+              );
+              _db.groups[i] = reactivated;
+              return reactivated;
+            }
+            return existing;
+          }
+        }
+      }
+
       final now = DateTime.now().toUtc();
       final groupId = _db.newId('grp');
+      UserProfile? directFriend;
+      if (kind == GroupKind.direct) {
+        directFriend = _db.users.cast<UserProfile?>().firstWhere(
+              (u) => u != null && u.id == uniqueMemberUserIds.first && !u.isDeleted,
+              orElse: () => null,
+            );
+        if (directFriend == null) {
+          throw AppException(
+            AppErrorCode.validationFailed,
+            'Selected user not found.',
+            field: 'memberUserIds',
+          );
+        }
+      }
+
+      final effectiveType = kind == GroupKind.direct ? GroupType.friends : type;
+      final resolvedName = kind == GroupKind.direct
+          ? (cleanName.isNotEmpty
+              ? cleanName
+              : '${actor.name} & ${directFriend!.name}')
+          : cleanName;
+
       final group = Group(
         id: groupId,
-        name: cleanName,
-        type: type,
-        emoji: emoji.trim().isEmpty ? type.defaultEmoji : emoji.trim(),
+        kind: kind,
+        name: resolvedName,
+        type: effectiveType,
+        emoji: kind == GroupKind.direct
+            ? '💬'
+            : (emoji.trim().isEmpty ? effectiveType.defaultEmoji : emoji.trim()),
         description: description.trim(),
         status: GroupStatus.active,
-        startsOn: (startsOn == null || startsOn.isEmpty) ? null : startsOn,
-        endsOn: (endsOn == null || endsOn.isEmpty) ? null : endsOn,
+        startsOn: kind == GroupKind.direct || startsOn == null || startsOn.isEmpty
+            ? null
+            : startsOn,
+        endsOn: kind == GroupKind.direct || endsOn == null || endsOn.isEmpty
+            ? null
+            : endsOn,
         createdById: actor.id,
         createdAt: now,
         updatedAt: now,
@@ -203,7 +314,7 @@ class LocalGroupRepository implements GroupRepository {
 
       var offsetMs = 1;
       final addedUserIds = <String>{actor.id};
-      for (final uid in memberUserIds) {
+      for (final uid in uniqueMemberUserIds) {
         if (!addedUserIds.add(uid)) continue;
         final userMatch = _db.users.cast<UserProfile?>().firstWhere(
               (u) => u != null && u.id == uid && !u.isDeleted,
@@ -216,16 +327,32 @@ class LocalGroupRepository implements GroupRepository {
             field: 'memberUserIds',
           );
         }
-        _db.groupMembers.add(
-          GroupMember(
-            id: _db.newId('gm'),
-            groupId: groupId,
+        final gm = GroupMember(
+          id: _db.newId('gm'),
+          groupId: groupId,
+          userId: userMatch.id,
+          displayNameSnapshot: userMatch.name,
+          role: MemberRole.member,
+          status: MemberStatus.active,
+          joinedAt: now.add(Duration(milliseconds: offsetMs++)),
+          addedByUserId: actor.id,
+        );
+        _db.groupMembers.add(gm);
+        _db.notifications.add(
+          NotificationItem(
+            id: _db.newId('ntf'),
             userId: userMatch.id,
-            displayNameSnapshot: userMatch.name,
-            role: MemberRole.member,
-            status: MemberStatus.active,
-            joinedAt: now.add(Duration(milliseconds: offsetMs++)),
-            addedByUserId: actor.id,
+            type: NotificationType.memberJoined,
+            title: kind == GroupKind.direct
+                ? 'New 1-to-1 split'
+                : 'Added to ${group.name}',
+            body: kind == GroupKind.direct
+                ? '${actor.name} started a 1-to-1 split with you.'
+                : '${actor.name} added you to this group.',
+            groupId: groupId,
+            entityType: kind == GroupKind.direct ? 'balances' : 'members',
+            entityId: kind == GroupKind.direct ? groupId : gm.id,
+            createdAt: now,
           ),
         );
       }
@@ -254,7 +381,9 @@ class LocalGroupRepository implements GroupRepository {
         action: GroupActivityAction.groupCreated,
         entityType: 'group',
         entityId: groupId,
-        summary: '${actor.name} created $cleanName',
+        summary: kind == GroupKind.direct
+            ? '${actor.name} started a 1-to-1 split with ${directFriend!.name}'
+            : '${actor.name} created ${group.name}',
         now: now,
       );
       return group;
@@ -273,6 +402,7 @@ class LocalGroupRepository implements GroupRepository {
   }) async {
     final access = _db.requireActiveGroupMember(groupId);
     _requireAdminOrOwner(access.member);
+    _requireMultiPersonGroup(access.group);
 
     final cleanName = name.trim();
     if (cleanName.isEmpty || cleanName.length > 60) {
@@ -375,6 +505,12 @@ class LocalGroupRepository implements GroupRepository {
         respondedByMemberId: access.member.id,
         now: now,
       );
+      _db.notifications.removeWhere(
+        (n) =>
+            n.groupId == groupId ||
+            n.metadata?['groupId'] == groupId ||
+            n.metadata?['removedFromGroupId'] == groupId,
+      );
     });
   }
 
@@ -446,6 +582,7 @@ class LocalGroupRepository implements GroupRepository {
       requireNotArchived: true,
     );
     _requireAdminOrOwner(access.member);
+    _requireMultiPersonGroup(access.group);
 
     final targetUser = _db.users.cast<UserProfile?>().firstWhere(
           (u) => u != null && u.id == userId && !u.isDeleted,
@@ -524,6 +661,7 @@ class LocalGroupRepository implements GroupRepository {
       requireNotArchived: true,
     );
     _requireAdminOrOwner(access.member);
+    _requireMultiPersonGroup(access.group);
     final cleanName = name.trim();
     if (cleanName.isEmpty || cleanName.length > 50) {
       throw AppException(
@@ -578,6 +716,7 @@ class LocalGroupRepository implements GroupRepository {
     required MemberRole newRole,
   }) async {
     final access = _db.requireActiveGroupMember(groupId);
+    _requireMultiPersonGroup(access.group);
     if (access.member.role != MemberRole.owner) {
       throw AppException(
         AppErrorCode.forbidden,
@@ -651,6 +790,7 @@ class LocalGroupRepository implements GroupRepository {
   }) async {
     final access = _db.requireActiveGroupMember(groupId);
     _requireAdminOrOwner(access.member);
+    _requireMultiPersonGroup(access.group);
 
     await _db.runTransaction(() {
       final idx = _db.groupMembers.indexWhere(
@@ -718,6 +858,7 @@ class LocalGroupRepository implements GroupRepository {
             type: NotificationType.memberRemoved,
             title: 'Removed from ${access.group.name}',
             body: '${access.member.displayName} removed you from this group.',
+            metadata: {'removedFromGroupId': groupId},
             createdAt: now,
           ),
         );
@@ -728,6 +869,7 @@ class LocalGroupRepository implements GroupRepository {
   @override
   Future<void> leaveGroup(String groupId) async {
     final access = _db.requireActiveGroupMember(groupId);
+    _requireMultiPersonGroup(access.group);
     if (access.member.role == MemberRole.owner) {
       throw AppException(
         AppErrorCode.forbidden,
@@ -769,6 +911,7 @@ class LocalGroupRepository implements GroupRepository {
     required String toMemberId,
   }) async {
     final access = _db.requireActiveGroupMember(groupId);
+    _requireMultiPersonGroup(access.group);
     if (access.member.role != MemberRole.owner) {
       throw AppException(
         AppErrorCode.forbidden,
@@ -839,6 +982,7 @@ class LocalGroupRepository implements GroupRepository {
       requireNotArchived: true,
     );
     _requireAdminOrOwner(access.member);
+    _requireMultiPersonGroup(access.group);
 
     if (expiryDays < 1 || expiryDays > 30) {
       throw AppException(
@@ -1253,7 +1397,9 @@ class LocalGroupRepository implements GroupRepository {
         groupId: groupId,
         actorUserId: access.member.userId!,
         type: NotificationType.expenseAdded,
-        title: 'New expense in ${access.group.name}',
+        title: access.group.isDirect
+            ? '1-to-1 expense from ${access.member.displayName}'
+            : 'New expense in ${access.group.name}',
         body:
             '${access.member.displayName} added "$cleanTitle" (${Money.formatInr(totalPaise)})',
         entityType: 'expense',
@@ -1683,6 +1829,9 @@ class LocalGroupRepository implements GroupRepository {
       );
 
       if (toMember.userId != null && toMember.userId != access.member.userId) {
+        final contextText = access.group.isDirect
+            ? 'in your 1-to-1 split'
+            : 'in ${access.group.name}';
         final relatedSuffix = relatedExpenses.isEmpty
             ? ''
             : ' · Expenses: ${relatedExpenses.take(2).join(', ')}';
@@ -1693,9 +1842,11 @@ class LocalGroupRepository implements GroupRepository {
             id: _db.newId('ntf'),
             userId: toMember.userId!,
             type: NotificationType.settlementRequest,
-            title: 'Settlement request in ${access.group.name}',
+            title: access.group.isDirect
+                ? 'Settlement request from ${fromMember.displayName}'
+                : 'Settlement request in ${access.group.name}',
             body:
-                '${fromMember.displayName} has sent you a settlement request of ${Money.formatInr(amountPaise)} in ${access.group.name}. Please verify whether you have received the payment.$relatedSuffix$noteSuffix',
+                '${fromMember.displayName} has sent you a settlement request of ${Money.formatInr(amountPaise)} $contextText. Please verify whether you have received the payment.$relatedSuffix$noteSuffix',
             groupId: groupId,
             entityType: 'settlement',
             entityId: settlement.id,
@@ -1869,6 +2020,9 @@ class LocalGroupRepository implements GroupRepository {
       );
 
       if (senderUserId != null && senderUserId != access.member.userId) {
+        final contextText = access.group.isDirect
+            ? 'in your 1-to-1 split'
+            : 'in ${access.group.name}';
         _db.notifications.add(
           NotificationItem(
             id: _db.newId('ntf'),
@@ -1877,11 +2031,15 @@ class LocalGroupRepository implements GroupRepository {
                 ? NotificationType.settlementConfirmed
                 : NotificationType.settlementRejected,
             title: isCompleted
-                ? 'Settlement confirmed in ${access.group.name}'
-                : 'Settlement rejected in ${access.group.name}',
+                ? access.group.isDirect
+                    ? 'Settlement confirmed by ${toMember.displayName}'
+                    : 'Settlement confirmed in ${access.group.name}'
+                : access.group.isDirect
+                    ? 'Settlement rejected by ${toMember.displayName}'
+                    : 'Settlement rejected in ${access.group.name}',
             body: isCompleted
-                ? '${toMember.displayName} confirmed your settlement request of ${Money.formatInr(updated.amountPaise)} in ${access.group.name}.'
-                : '${toMember.displayName} rejected your settlement request of ${Money.formatInr(updated.amountPaise)} in ${access.group.name}.${cleanNote.isNotEmpty ? ' Note: $cleanNote' : ''}',
+                ? '${toMember.displayName} confirmed your settlement request of ${Money.formatInr(updated.amountPaise)} $contextText.'
+                : '${toMember.displayName} rejected your settlement request of ${Money.formatInr(updated.amountPaise)} $contextText.${cleanNote.isNotEmpty ? ' Note: $cleanNote' : ''}',
             groupId: groupId,
             entityType: 'settlement',
             entityId: updated.id,
@@ -1979,6 +2137,15 @@ class LocalGroupRepository implements GroupRepository {
       throw AppException(
         AppErrorCode.forbidden,
         'Only group admins or the owner can perform this action.',
+      );
+    }
+  }
+
+  void _requireMultiPersonGroup(Group group) {
+    if (group.isDirect) {
+      throw AppException(
+        AppErrorCode.badRequest,
+        'This action is only available for multi-person groups.',
       );
     }
   }

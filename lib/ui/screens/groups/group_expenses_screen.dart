@@ -89,7 +89,9 @@ class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
                     controller: _searchCtrl,
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
-                      hintText: 'Search group expenses...',
+                      hintText: detail.group.isDirect
+                          ? 'Search 1-to-1 expenses...'
+                          : 'Search group expenses...',
                       prefixIcon: const Icon(Icons.search_rounded),
                       suffixIcon: _searchCtrl.text.isNotEmpty
                           ? IconButton(
@@ -146,10 +148,14 @@ class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
             if (filtered.isEmpty)
               EmptyStateCard(
                 icon: Icons.receipt_long_rounded,
-                title: 'No group expenses yet',
+                title: detail.group.isDirect
+                    ? 'No 1-to-1 expenses yet'
+                    : 'No group expenses yet',
                 subtitle: detail.group.isArchived
-                    ? 'This group is archived.'
-                    : 'Add an expense to split it among members.',
+                    ? 'This split is archived.'
+                    : detail.group.isDirect
+                        ? 'Add an expense to split it with ${detail.displayTitle}.'
+                        : 'Add an expense to split it among members.',
                 actionLabel: detail.group.isArchived ? null : 'Add expense',
                 onAction: detail.group.isArchived
                     ? null

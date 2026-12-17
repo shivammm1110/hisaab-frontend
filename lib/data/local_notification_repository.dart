@@ -55,5 +55,15 @@ class LocalNotificationRepository implements NotificationRepository {
   }
 
   @override
+  Future<void> deleteNotification(String notificationId) async {
+    final actor = _db.requireUser();
+    await _db.runTransaction(() {
+      _db.notifications.removeWhere(
+        (n) => n.id == notificationId && n.userId == actor.id,
+      );
+    });
+  }
+
+  @override
   Future<void> refresh() async {}
 }

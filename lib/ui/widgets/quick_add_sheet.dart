@@ -3,25 +3,42 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
+import '../../data/repositories.dart';
 import '../../domain/models.dart';
 import '../../state/providers.dart';
 import 'common_widgets.dart';
 
 Future<void> showQuickAddSheet(BuildContext context, WidgetRef ref) async {
-  final groups = ref.read(groupRepoProvider).listGroups(status: GroupStatus.active);
+  final activeItems =
+      ref.read(groupRepoProvider).listGroups(status: GroupStatus.active);
+  final activeDirects =
+      activeItems.where((item) => item.group.isDirect).toList();
+  final activeGroups = activeItems
+      .where((item) => !item.group.isDirect)
+      .map((item) => item.group)
+      .toList();
   if (!context.mounted) return;
 
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
-    builder: (ctx) => _QuickAddSheetBody(activeGroups: groups.map((g) => g.group).toList()),
+    builder: (ctx) => _QuickAddSheetBody(
+      activeDirects: activeDirects,
+      activeGroups: activeGroups,
+    ),
   );
 }
 
-class _QuickAddSheetBody extends StatefulWidget {
-  const _QuickAddSheetBody({required this.activeGroups});
+enum _QuickAddPicker { none, direct, group }
 
+class _QuickAddSheetBody extends StatefulWidget {
+  const _QuickAddSheetBody({
+    required this.activeDirects,
+    required this.activeGroups,
+  });
+
+  final List<GroupListItem> activeDirects;
   final List<Group> activeGroups;
 
   @override
@@ -29,7 +46,7 @@ class _QuickAddSheetBody extends StatefulWidget {
 }
 
 class _QuickAddSheetBodyState extends State<_QuickAddSheetBody> {
-  bool _pickingGroup = false;
+  _QuickAddPicker _picker = _QuickAddPicker.none;
 
   @override
   Widget build(BuildContext context) {
@@ -59,19 +76,24 @@ class _QuickAddSheetBodyState extends State<_QuickAddSheetBody> {
             const SizedBox(height: 18),
             Row(
               children: [
-                if (_pickingGroup)
+                if (_picker != _QuickAddPicker.none)
                   IconButton(
-                    onPressed: () => setState(() => _pickingGroup = false),
+                    onPressed: () =>
+                        setState(() => _picker = _QuickAddPicker.none),
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                 Text(
-                  _pickingGroup ? 'Choose a group' : 'Quick add',
+                  switch (_picker) {
+                    _QuickAddPicker.none => 'Quick add',
+                    _QuickAddPicker.direct => 'Choose friend',
+                    _QuickAddPicker.group => 'Choose a group',
+                  },
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
               ],
             ),
             const SizedBox(height: 14),
-            if (!_pickingGroup) ...[
+            if (_picker == _QuickAddPicker.none) ...[
               _QuickActionTile(
                 icon: Icons.receipt_long_rounded,
                 accentColor: Theme.of(context).colorScheme.primary,
@@ -80,6 +102,23 @@ class _QuickAddSheetBodyState extends State<_QuickAddSheetBody> {
                 onTap: () {
                   Navigator.of(context).pop();
                   context.push('/personal/new');
+                },
+              ),
+              const SizedBox(height: 10),
+              _QuickActionTile(
+                icon: Icons.person_add_alt_1_rounded,
+                accentColor: const Color(0xFF4B84E8),
+                title: 'Add 1-to-1 expense',
+                subtitle: widget.activeDirects.isEmpty
+                    ? 'Find a friend by phone and split directly'
+                    : 'Split a bill 1-to-1 with a friend',
+                onTap: () {
+                  if (widget.activeDirects.isEmpty) {
+                    Navigator.of(context).pop();
+                    context.push('/groups/new-direct');
+                  } else {
+                    setState(() => _picker = _QuickAddPicker.direct);
+                  }
                 },
               ),
               const SizedBox(height: 10),
@@ -99,9 +138,65 @@ class _QuickAddSheetBodyState extends State<_QuickAddSheetBody> {
                     Navigator.of(context).pop();
                     context.push('/groups/$gid/expenses/new');
                   } else {
-                    setState(() => _pickingGroup = true);
+                    setState(() => _picker = _QuickAddPicker.group);
                   }
                 },
+              ),
+            ] else if (_picker == _QuickAddPicker.direct) ...[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: widget.activeDirects.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, idx) {
+                    final item = widget.activeDirects[idx];
+                    return SoftCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        context.push('/groups/${item.group.id}/expenses/new');
+                      },
+                      child: Row(
+                        children: [
+                          MemberAvatar(initials: item.peerInitials, size: 36),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.displayTitle,
+                                  style: Theme.of(context).textTheme.titleMedium,
+                                ),
+                                Text(
+                                  '1-to-1 split',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right_rounded),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    context.push('/groups/new-direct');
+                  },
+                  icon: const Icon(Icons.person_search_rounded, size: 18),
+                  label: const Text('Find another friend by phone'),
+                ),
               ),
             ] else ...[
               ConstrainedBox(
@@ -198,8 +293,7 @@ class _QuickActionTile extends StatelessWidget {
             ),
           ),
           Icon(
-            Icons.arrow_forward_ios_rounded,
-            size: 16,
+            Icons.chevron_right_rounded,
             color: context.hisaab.mutedText,
           ),
         ],
