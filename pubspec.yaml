@@ -67,6 +67,7 @@ flutter:
   assets:
     - .env
     - assets/images/hisaab_logo.png
+    - shorebird.yaml
 
   # To add assets to your application, add an assets section, like this:
   # assets:
