@@ -20,14 +20,16 @@ class DirectSplitCreateScreen extends ConsumerStatefulWidget {
 class _DirectSplitCreateScreenState
     extends ConsumerState<DirectSplitCreateScreen> {
   final _phoneCtrl = TextEditingController();
-  FoundUserSummary? _matchedUser;
-  String? _notFoundPhone;
+  final _guestNameCtrl = TextEditingController();
+  PhoneLookupResult? _lookup;
+  String? _searchedPhone;
   bool _searching = false;
   bool _creating = false;
 
   @override
   void dispose() {
     _phoneCtrl.dispose();
+    _guestNameCtrl.dispose();
     super.dispose();
   }
 
@@ -36,17 +38,19 @@ class _DirectSplitCreateScreenState
     if (raw.isEmpty) return;
     setState(() {
       _searching = true;
-      _matchedUser = null;
-      _notFoundPhone = null;
+      _lookup = null;
+      _searchedPhone = null;
     });
     try {
       final normalized = PhoneUtils.normalize(raw);
-      final match =
-          await ref.read(groupRepoProvider).searchUserByPhone(normalized);
+      final lookup =
+          await ref.read(groupRepoProvider).lookupPhoneParticipant(normalized);
       if (!mounted) return;
+      _guestNameCtrl.text =
+          lookup.savedContactName ?? lookup.guest?.defaultName ?? '';
       setState(() {
-        _matchedUser = match;
-        _notFoundPhone = match == null ? normalized : null;
+        _lookup = lookup;
+        _searchedPhone = normalized;
       });
     } catch (e) {
       if (mounted) showAppError(context, e);
@@ -55,11 +59,17 @@ class _DirectSplitCreateScreenState
     }
   }
 
-  Future<void> _openDirectSplit(
-    String userId, {
+  Future<void> _openDirectSplit({
+    String? userId,
+    GuestMemberInput? guestMember,
     required bool addExpenseImmediately,
   }) async {
     if (_creating) return;
+    if (userId == null &&
+        (guestMember == null || guestMember.name.trim().isEmpty)) {
+      showAppMessage(context, 'Enter a name for this guest contact.', isError: true);
+      return;
+    }
     setState(() => _creating = true);
     try {
       final group = await ref.read(groupRepoProvider).createGroup(
@@ -67,7 +77,8 @@ class _DirectSplitCreateScreenState
             name: '',
             type: GroupType.friends,
             emoji: '💬',
-            memberUserIds: [userId],
+            memberUserIds: userId != null ? [userId] : const [],
+            guestMembers: guestMember != null ? [guestMember] : const [],
           );
       ref.read(dataRevisionProvider.notifier).bump();
       if (!mounted) return;
@@ -135,7 +146,7 @@ class _DirectSplitCreateScreenState
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Enter your friend’s registered 10-digit mobile number to split expenses one-to-one.',
+                        'Enter a 10-digit mobile number to split with a registered user or add someone as a guest.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                       const SizedBox(height: 14),
@@ -168,7 +179,7 @@ class _DirectSplitCreateScreenState
                           ),
                         ],
                       ),
-                      if (_matchedUser != null) ...[
+                      if (_lookup?.user != null) ...[
                         const SizedBox(height: 14),
                         Container(
                           padding: const EdgeInsets.all(14),
@@ -188,8 +199,12 @@ class _DirectSplitCreateScreenState
                               Row(
                                 children: [
                                   MemberAvatar(
-                                    initials: _matchedUser!.name.isNotEmpty
-                                        ? _matchedUser!.name[0].toUpperCase()
+                                    initials: (_lookup!.savedContactName ??
+                                                _lookup!.user!.name)
+                                            .isNotEmpty
+                                        ? (_lookup!.savedContactName ??
+                                                _lookup!.user!.name)[0]
+                                            .toUpperCase()
                                         : 'U',
                                     size: 42,
                                   ),
@@ -200,15 +215,18 @@ class _DirectSplitCreateScreenState
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          _matchedUser!.name,
+                                          _lookup!.savedContactName ??
+                                              _lookup!.user!.name,
                                           style: Theme.of(context)
                                               .textTheme
                                               .titleMedium,
                                         ),
                                         Text(
-                                          _matchedUser!.isSelf
+                                          _lookup!.user!.isSelf
                                               ? 'Your own account'
-                                              : 'Registered Hisaab user',
+                                              : _lookup!.savedContactName != null
+                                                  ? 'Registered user (${_lookup!.user!.name})'
+                                                  : 'Registered Hisaab user',
                                           style: Theme.of(context)
                                               .textTheme
                                               .bodySmall,
@@ -218,13 +236,13 @@ class _DirectSplitCreateScreenState
                                   ),
                                 ],
                               ),
-                              if (!_matchedUser!.isSelf) ...[
+                              if (!_lookup!.user!.isSelf) ...[
                                 const SizedBox(height: 14),
                                 FilledButton.icon(
                                   onPressed: _creating
                                       ? null
                                       : () => _openDirectSplit(
-                                            _matchedUser!.id,
+                                            userId: _lookup!.user!.id,
                                             addExpenseImmediately: true,
                                           ),
                                   icon: _creating
@@ -244,7 +262,7 @@ class _DirectSplitCreateScreenState
                                   onPressed: _creating
                                       ? null
                                       : () => _openDirectSplit(
-                                            _matchedUser!.id,
+                                            userId: _lookup!.user!.id,
                                             addExpenseImmediately: false,
                                           ),
                                   child: const Text('Open 1-to-1 split'),
@@ -253,15 +271,85 @@ class _DirectSplitCreateScreenState
                             ],
                           ),
                         ),
-                      ],
-                      if (_notFoundPhone != null) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          'No registered Hisaab user found for $_notFoundPhone. Ask them to create a Hisaab account with this number first.',
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(color: context.hisaab.mutedText),
+                      ] else if (_searchedPhone != null) ...[
+                        const SizedBox(height: 14),
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: context.hisaab.softSurface,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: context.hisaab.borderColor,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  PillBadge(
+                                    label: _lookup?.guest != null
+                                        ? 'Existing guest · $_searchedPhone'
+                                        : 'Guest · $_searchedPhone',
+                                    backgroundColor:
+                                        context.hisaab.warningSurface,
+                                    textColor: context.hisaab.warningColor,
+                                    icon: Icons.person_outline_rounded,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Not on Hisaab yet. Enter a name to track expenses as a guest — records link automatically if they sign up with $_searchedPhone.',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: _guestNameCtrl,
+                                textCapitalization: TextCapitalization.words,
+                                decoration: const InputDecoration(
+                                  labelText: 'Person’s name (custom contact name)',
+                                  hintText: 'e.g. Rahul Office',
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              FilledButton.icon(
+                                onPressed: _creating
+                                    ? null
+                                    : () => _openDirectSplit(
+                                          guestMember: GuestMemberInput(
+                                            name: _guestNameCtrl.text.trim(),
+                                            phone: _searchedPhone!,
+                                          ),
+                                          addExpenseImmediately: true,
+                                        ),
+                                icon: _creating
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(Icons.add_rounded, size: 18),
+                                label: const Text('Add guest & add expense'),
+                              ),
+                              const SizedBox(height: 8),
+                              OutlinedButton(
+                                onPressed: _creating
+                                    ? null
+                                    : () => _openDirectSplit(
+                                          guestMember: GuestMemberInput(
+                                            name: _guestNameCtrl.text.trim(),
+                                            phone: _searchedPhone!,
+                                          ),
+                                          addExpenseImmediately: false,
+                                        ),
+                                child: const Text('Open 1-to-1 split as guest'),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ],
@@ -286,7 +374,7 @@ class _DirectSplitCreateScreenState
                             onTap: _creating
                                 ? null
                                 : () => _openDirectSplit(
-                                      knownFriends[i].id,
+                                      userId: knownFriends[i].id,
                                       addExpenseImmediately: false,
                                     ),
                             leading: MemberAvatar(

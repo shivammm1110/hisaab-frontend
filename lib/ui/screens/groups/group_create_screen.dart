@@ -21,14 +21,16 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
   final _nameCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   final _phoneSearchCtrl = TextEditingController();
+  final _guestNameCtrl = TextEditingController();
 
   GroupType _type = GroupType.trip;
   String _emoji = GroupType.trip.defaultEmoji;
   String? _startsOn;
   String? _endsOn;
   final List<FoundUserSummary> _selectedUsers = [];
-  FoundUserSummary? _matchedUser;
-  String? _notFoundPhone;
+  final List<GuestMemberInput> _selectedGuests = [];
+  PhoneLookupResult? _lookupResult;
+  String? _searchedPhone;
   bool _searchingPhone = false;
   bool _saving = false;
 
@@ -50,6 +52,7 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
     _nameCtrl.dispose();
     _descCtrl.dispose();
     _phoneSearchCtrl.dispose();
+    _guestNameCtrl.dispose();
     super.dispose();
   }
 
@@ -58,17 +61,19 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
     if (raw.isEmpty) return;
     setState(() {
       _searchingPhone = true;
-      _matchedUser = null;
-      _notFoundPhone = null;
+      _lookupResult = null;
+      _searchedPhone = null;
     });
     try {
       final normalized = PhoneUtils.normalize(raw);
-      final match =
-          await ref.read(groupRepoProvider).searchUserByPhone(normalized);
+      final lookup =
+          await ref.read(groupRepoProvider).lookupPhoneParticipant(normalized);
       if (!mounted) return;
+      _guestNameCtrl.text =
+          lookup.savedContactName ?? lookup.guest?.defaultName ?? '';
       setState(() {
-        _matchedUser = match;
-        _notFoundPhone = match == null ? normalized : null;
+        _lookupResult = lookup;
+        _searchedPhone = normalized;
       });
     } catch (e) {
       if (mounted) showAppError(context, e);
@@ -81,9 +86,29 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
     if (user.isSelf || _selectedUsers.any((u) => u.id == user.id)) return;
     setState(() {
       _selectedUsers.add(user);
-      _matchedUser = null;
-      _notFoundPhone = null;
+      _lookupResult = null;
+      _searchedPhone = null;
       _phoneSearchCtrl.clear();
+      _guestNameCtrl.clear();
+    });
+  }
+
+  void _addSelectedGuest(String phone) {
+    final name = _guestNameCtrl.text.trim();
+    if (name.isEmpty) {
+      showAppMessage(context, 'Enter a name for the guest member.', isError: true);
+      return;
+    }
+    if (_selectedGuests.any((g) => g.phone == phone)) {
+      showAppMessage(context, 'Guest with this phone is already added.');
+      return;
+    }
+    setState(() {
+      _selectedGuests.add(GuestMemberInput(name: name, phone: phone));
+      _lookupResult = null;
+      _searchedPhone = null;
+      _phoneSearchCtrl.clear();
+      _guestNameCtrl.clear();
     });
   }
 
@@ -98,6 +123,7 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
             startsOn: _startsOn,
             endsOn: _endsOn,
             memberUserIds: _selectedUsers.map((u) => u.id).toList(),
+            guestMembers: _selectedGuests,
           );
       ref.read(dataRevisionProvider.notifier).bump();
       if (!mounted) return;
@@ -282,7 +308,7 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Search registered Hisaab users by phone and add them straight to this group.',
+                        'Add registered friends or non-registered guest members by mobile number.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                       const SizedBox(height: 12),
@@ -315,7 +341,7 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
                           ),
                         ],
                       ),
-                      if (_matchedUser != null) ...[
+                      if (_lookupResult?.user != null) ...[
                         const SizedBox(height: 12),
                         Container(
                           padding: const EdgeInsets.all(12),
@@ -332,8 +358,12 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
                           child: Row(
                             children: [
                               MemberAvatar(
-                                initials: _matchedUser!.name.isNotEmpty
-                                    ? _matchedUser!.name[0].toUpperCase()
+                                initials: (_lookupResult!.savedContactName ??
+                                            _lookupResult!.user!.name)
+                                        .isNotEmpty
+                                    ? (_lookupResult!.savedContactName ??
+                                            _lookupResult!.user!.name)[0]
+                                        .toUpperCase()
                                     : 'U',
                                 size: 38,
                               ),
@@ -343,19 +373,25 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      _matchedUser!.name,
+                                      _lookupResult!.savedContactName ??
+                                          _lookupResult!.user!.name,
                                       style: Theme.of(context)
                                           .textTheme
                                           .titleMedium,
                                     ),
                                     Text(
-                                      _matchedUser!.isSelf
+                                      _lookupResult!.user!.isSelf
                                           ? 'Your account (automatically added as Owner)'
                                           : _selectedUsers.any(
-                                                (u) => u.id == _matchedUser!.id,
+                                                (u) =>
+                                                    u.id ==
+                                                    _lookupResult!.user!.id,
                                               )
                                               ? 'Already selected for this group'
-                                              : 'Registered user found',
+                                              : _lookupResult!.savedContactName !=
+                                                      null
+                                                  ? 'Registered (${_lookupResult!.user!.name})'
+                                                  : 'Registered user found',
                                       style: Theme.of(context)
                                           .textTheme
                                           .bodySmall,
@@ -363,13 +399,13 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
                                   ],
                                 ),
                               ),
-                              if (!_matchedUser!.isSelf &&
+                              if (!_lookupResult!.user!.isSelf &&
                                   !_selectedUsers.any(
-                                    (u) => u.id == _matchedUser!.id,
+                                    (u) => u.id == _lookupResult!.user!.id,
                                   ))
                                 FilledButton.icon(
                                   onPressed: () =>
-                                      _addMatchedUser(_matchedUser!),
+                                      _addMatchedUser(_lookupResult!.user!),
                                   icon: const Icon(
                                     Icons.person_add_alt_1_rounded,
                                     size: 18,
@@ -379,18 +415,62 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
                             ],
                           ),
                         ),
-                      ],
-                      if (_notFoundPhone != null) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          'No Hisaab user found for $_notFoundPhone. You can share an invite link after creating the group.',
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: context.hisaab.mutedText,
+                      ] else if (_searchedPhone != null) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: context.hisaab.softSurface,
+                            borderRadius: BorderRadius.circular(16),
+                            border:
+                                Border.all(color: context.hisaab.borderColor),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  PillBadge(
+                                    label: _lookupResult?.guest != null
+                                        ? 'Existing guest · $_searchedPhone'
+                                        : 'Guest member · $_searchedPhone',
+                                    backgroundColor:
+                                        context.hisaab.warningSurface,
+                                    textColor: context.hisaab.warningColor,
+                                    icon: Icons.person_outline_rounded,
                                   ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Not on Hisaab yet. Add as a guest — balances will auto-link if they register with this mobile number.',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: _guestNameCtrl,
+                                textCapitalization: TextCapitalization.words,
+                                decoration: const InputDecoration(
+                                  labelText: 'Person’s name (custom contact name)',
+                                  hintText: 'e.g. Rahul Office',
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              FilledButton.icon(
+                                onPressed: () =>
+                                    _addSelectedGuest(_searchedPhone!),
+                                icon: const Icon(
+                                  Icons.person_add_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text('Add as guest member'),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
-                      if (_selectedUsers.isNotEmpty) ...[
+                      if (_selectedUsers.isNotEmpty ||
+                          _selectedGuests.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         Wrap(
                           spacing: 8,
@@ -403,9 +483,26 @@ class _GroupCreateScreenState extends ConsumerState<GroupCreateScreen> {
                                   size: 16,
                                   color: Theme.of(context).colorScheme.primary,
                                 ),
-                                label: Text(_selectedUsers[i].name),
+                                label: Text(
+                                  _selectedUsers[i].savedContactName ??
+                                      _selectedUsers[i].name,
+                                ),
                                 onDeleted: () => setState(
                                   () => _selectedUsers.removeAt(i),
+                                ),
+                              ),
+                            for (var i = 0; i < _selectedGuests.length; i++)
+                              InputChip(
+                                avatar: Icon(
+                                  Icons.person_outline_rounded,
+                                  size: 16,
+                                  color: context.hisaab.warningColor,
+                                ),
+                                label: Text(
+                                  '${_selectedGuests[i].name} (Guest)',
+                                ),
+                                onDeleted: () => setState(
+                                  () => _selectedGuests.removeAt(i),
                                 ),
                               ),
                           ],

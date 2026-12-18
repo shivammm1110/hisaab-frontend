@@ -690,6 +690,7 @@ class _GroupActivityHomeRow extends StatelessWidget {
     };
 
     final typeLabel = switch (activity.action) {
+      GroupActivityAction.groupDeleted => 'Group Deleted',
       GroupActivityAction.expenseAdded => 'Expense Added',
       GroupActivityAction.expenseUpdated => 'Expense Updated',
       GroupActivityAction.expenseDeleted => 'Expense Deleted',

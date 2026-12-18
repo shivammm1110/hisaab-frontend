@@ -35,7 +35,7 @@ enum GroupType {
 
 enum GroupKind { group, direct }
 
-enum GroupStatus { active, archived }
+enum GroupStatus { active, archived, deleted }
 
 enum MemberRole {
   owner('Owner'),
@@ -80,6 +80,7 @@ enum NotificationType {
   memberRemoved,
   ownershipTransferred,
   paymentReminder,
+  guestLinked,
 }
 
 enum GroupActivityAction {
@@ -87,6 +88,7 @@ enum GroupActivityAction {
   groupUpdated('Group'),
   groupArchived('Group'),
   groupUnarchived('Group'),
+  groupDeleted('Group'),
   expenseAdded('Expense'),
   expenseUpdated('Expense'),
   expenseDeleted('Expense'),
@@ -692,6 +694,7 @@ class Group {
     required this.createdAt,
     required this.updatedAt,
     this.deletedAt,
+    this.deletedByName,
   });
 
   final String id;
@@ -708,10 +711,11 @@ class Group {
   final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime? deletedAt;
+  final String? deletedByName;
 
   bool get isDirect => kind == GroupKind.direct;
   bool get isArchived => status == GroupStatus.archived;
-  bool get isDeleted => deletedAt != null;
+  bool get isDeleted => status == GroupStatus.deleted || deletedAt != null;
 
   Group copyWith({
     String? name,
@@ -726,6 +730,7 @@ class Group {
     bool clearEndsOn = false,
     DateTime? updatedAt,
     DateTime? deletedAt,
+    String? deletedByName,
   }) =>
       Group(
         id: id,
@@ -742,6 +747,7 @@ class Group {
         createdAt: createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
         deletedAt: deletedAt ?? this.deletedAt,
+        deletedByName: deletedByName ?? this.deletedByName,
       );
 
   Map<String, dynamic> toJson() => {
@@ -759,6 +765,7 @@ class Group {
         'createdAt': createdAt.toUtc().toIso8601String(),
         'updatedAt': updatedAt.toUtc().toIso8601String(),
         'deletedAt': deletedAt?.toUtc().toIso8601String(),
+        'deletedByName': deletedByName,
       };
 
   factory Group.fromJson(Map<String, dynamic> json) => Group(
@@ -770,7 +777,8 @@ class Group {
         emoji: json['emoji'] as String,
         description: (json['description'] as String?) ?? '',
         currency: (json['currency'] as String?) ?? 'INR',
-        status: GroupStatus.values.byName(json['status'] as String),
+        status: GroupStatus.values.asNameMap()[json['status'] as String?] ??
+            GroupStatus.active,
         startsOn: json['startsOn'] as String?,
         endsOn: json['endsOn'] as String?,
         createdById: json['createdById'] as String,
@@ -779,6 +787,7 @@ class Group {
         deletedAt: json['deletedAt'] != null
             ? DateTime.parse(json['deletedAt'] as String).toUtc()
             : null,
+        deletedByName: json['deletedByName'] as String?,
       );
 }
 
@@ -787,6 +796,12 @@ class GroupMember {
     required this.id,
     required this.groupId,
     this.userId,
+    this.guestUserId,
+    this.guestPhone,
+    this.guestPhoneMasked,
+    this.isGuestFlag = false,
+    this.customDisplayName,
+    this.hasCustomName = false,
     this.placeholderName,
     required this.displayNameSnapshot,
     required this.role,
@@ -799,7 +814,13 @@ class GroupMember {
 
   final String id;
   final String groupId;
-  final String? userId; // null => name-only placeholder
+  final String? userId; // null => guest or name-only placeholder
+  final String? guestUserId;
+  final String? guestPhone;
+  final String? guestPhoneMasked;
+  final bool isGuestFlag;
+  final String? customDisplayName;
+  final bool hasCustomName;
   final String? placeholderName;
   final String displayNameSnapshot;
   final MemberRole role;
@@ -809,11 +830,22 @@ class GroupMember {
   final String? joinedViaInviteId;
   final String? addedByUserId;
 
+  bool get isGuest =>
+      userId == null &&
+      (isGuestFlag ||
+          guestUserId != null ||
+          guestPhone != null ||
+          guestPhoneMasked != null);
   bool get isPlaceholder => userId == null;
   bool get isActive => status == MemberStatus.active;
 
-  String get displayName =>
-      (userId == null ? (placeholderName ?? displayNameSnapshot) : displayNameSnapshot);
+  String get displayName {
+    final custom = customDisplayName?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    return userId == null
+        ? (placeholderName ?? displayNameSnapshot)
+        : displayNameSnapshot;
+  }
 
   String get initials {
     final parts = displayName.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
@@ -825,6 +857,15 @@ class GroupMember {
   GroupMember copyWith({
     String? userId,
     bool clearUserId = false,
+    String? guestUserId,
+    bool clearGuestUserId = false,
+    String? guestPhone,
+    bool clearGuestPhone = false,
+    String? guestPhoneMasked,
+    bool? isGuestFlag,
+    String? customDisplayName,
+    bool clearCustomDisplayName = false,
+    bool? hasCustomName,
     String? placeholderName,
     bool clearPlaceholderName = false,
     String? displayNameSnapshot,
@@ -839,6 +880,14 @@ class GroupMember {
         id: id,
         groupId: groupId,
         userId: clearUserId ? null : (userId ?? this.userId),
+        guestUserId: clearGuestUserId ? null : (guestUserId ?? this.guestUserId),
+        guestPhone: clearGuestPhone ? null : (guestPhone ?? this.guestPhone),
+        guestPhoneMasked: guestPhoneMasked ?? this.guestPhoneMasked,
+        isGuestFlag: isGuestFlag ?? this.isGuestFlag,
+        customDisplayName: clearCustomDisplayName
+            ? null
+            : (customDisplayName ?? this.customDisplayName),
+        hasCustomName: hasCustomName ?? this.hasCustomName,
         placeholderName:
             clearPlaceholderName ? null : (placeholderName ?? this.placeholderName),
         displayNameSnapshot: displayNameSnapshot ?? this.displayNameSnapshot,
@@ -854,6 +903,12 @@ class GroupMember {
         'id': id,
         'groupId': groupId,
         'userId': userId,
+        'guestUserId': guestUserId,
+        'guestPhone': guestPhone,
+        'guestPhoneMasked': guestPhoneMasked,
+        'isGuest': isGuest,
+        'customDisplayName': customDisplayName,
+        'hasCustomName': hasCustomName,
         'placeholderName': placeholderName,
         'displayNameSnapshot': displayNameSnapshot,
         'role': role.name,
@@ -868,6 +923,12 @@ class GroupMember {
         id: json['id'] as String,
         groupId: json['groupId'] as String,
         userId: json['userId'] as String?,
+        guestUserId: json['guestUserId'] as String?,
+        guestPhone: json['guestPhone'] as String?,
+        guestPhoneMasked: json['guestPhoneMasked'] as String?,
+        isGuestFlag: (json['isGuest'] as bool?) ?? false,
+        customDisplayName: json['customDisplayName'] as String?,
+        hasCustomName: (json['hasCustomName'] as bool?) ?? false,
         placeholderName: json['placeholderName'] as String?,
         displayNameSnapshot: (json['displayNameSnapshot'] as String?) ??
             (json['placeholderName'] as String?) ??
@@ -1296,6 +1357,10 @@ class Settlement {
   String get effectiveRequestedByMemberId => requestedByMemberId ?? createdById;
 
   Settlement copyWith({
+    String? fromMemberId,
+    String? toMemberId,
+    String? fromUserId,
+    String? toUserId,
     SettlementStatus? status,
     String? rejectionReason,
     bool clearRejectionReason = false,
@@ -1309,10 +1374,10 @@ class Settlement {
       Settlement(
         id: id,
         groupId: groupId,
-        fromMemberId: fromMemberId,
-        toMemberId: toMemberId,
-        fromUserId: fromUserId,
-        toUserId: toUserId,
+        fromMemberId: fromMemberId ?? this.fromMemberId,
+        toMemberId: toMemberId ?? this.toMemberId,
+        fromUserId: fromUserId ?? this.fromUserId,
+        toUserId: toUserId ?? this.toUserId,
         amountPaise: amountPaise,
         note: note,
         rejectionReason: clearRejectionReason
@@ -1456,7 +1521,8 @@ class NotificationItem {
   factory NotificationItem.fromJson(Map<String, dynamic> json) => NotificationItem(
         id: json['id'] as String,
         userId: json['userId'] as String,
-        type: NotificationType.values.byName(json['type'] as String),
+        type: NotificationType.values.asNameMap()[json['type'] as String?] ??
+            NotificationType.expenseAdded,
         title: json['title'] as String,
         body: json['body'] as String,
         groupId: json['groupId'] as String?,
@@ -1511,7 +1577,8 @@ class GroupActivity {
         id: json['id'] as String,
         groupId: json['groupId'] as String,
         actorMemberId: json['actorMemberId'] as String,
-        action: GroupActivityAction.values.byName(json['action'] as String),
+        action: GroupActivityAction.values.asNameMap()[json['action'] as String?] ??
+            GroupActivityAction.groupUpdated,
         entityType: json['entityType'] as String,
         entityId: json['entityId'] as String,
         summary: json['summary'] as String,
@@ -1551,5 +1618,129 @@ class IdempotencyRecord {
         requestHash: json['requestHash'] as String,
         resourceId: json['resourceId'] as String,
         createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
+      );
+}
+
+class GuestUser {
+  const GuestUser({
+    required this.id,
+    required this.phone,
+    required this.defaultName,
+    this.linkedUserId,
+    this.linkedAt,
+    required this.createdByUserId,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String phone;
+  final String defaultName;
+  final String? linkedUserId;
+  final DateTime? linkedAt;
+  final String createdByUserId;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  GuestUser copyWith({
+    String? linkedUserId,
+    DateTime? linkedAt,
+    DateTime? updatedAt,
+  }) =>
+      GuestUser(
+        id: id,
+        phone: phone,
+        defaultName: defaultName,
+        linkedUserId: linkedUserId ?? this.linkedUserId,
+        linkedAt: linkedAt ?? this.linkedAt,
+        createdByUserId: createdByUserId,
+        createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'phone': phone,
+        'defaultName': defaultName,
+        'linkedUserId': linkedUserId,
+        'linkedAt': linkedAt?.toUtc().toIso8601String(),
+        'createdByUserId': createdByUserId,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+        'updatedAt': updatedAt.toUtc().toIso8601String(),
+      };
+
+  factory GuestUser.fromJson(Map<String, dynamic> json) => GuestUser(
+        id: json['id'] as String,
+        phone: json['phone'] as String,
+        defaultName: json['defaultName'] as String,
+        linkedUserId: json['linkedUserId'] as String?,
+        linkedAt: json['linkedAt'] != null
+            ? DateTime.parse(json['linkedAt'] as String).toUtc()
+            : null,
+        createdByUserId: json['createdByUserId'] as String,
+        createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
+        updatedAt: DateTime.parse(json['updatedAt'] as String).toUtc(),
+      );
+}
+
+class UserContact {
+  const UserContact({
+    required this.id,
+    required this.ownerUserId,
+    this.targetPhone,
+    this.targetGuestId,
+    this.targetUserId,
+    required this.customName,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String ownerUserId;
+  final String? targetPhone;
+  final String? targetGuestId;
+  final String? targetUserId;
+  final String customName;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  UserContact copyWith({
+    String? targetPhone,
+    String? targetGuestId,
+    String? targetUserId,
+    String? customName,
+    DateTime? updatedAt,
+  }) =>
+      UserContact(
+        id: id,
+        ownerUserId: ownerUserId,
+        targetPhone: targetPhone ?? this.targetPhone,
+        targetGuestId: targetGuestId ?? this.targetGuestId,
+        targetUserId: targetUserId ?? this.targetUserId,
+        customName: customName ?? this.customName,
+        createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'ownerUserId': ownerUserId,
+        'targetPhone': targetPhone,
+        'targetGuestId': targetGuestId,
+        'targetUserId': targetUserId,
+        'customName': customName,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+        'updatedAt': updatedAt.toUtc().toIso8601String(),
+      };
+
+  factory UserContact.fromJson(Map<String, dynamic> json) => UserContact(
+        id: json['id'] as String,
+        ownerUserId: json['ownerUserId'] as String,
+        targetPhone: json['targetPhone'] as String?,
+        targetGuestId: json['targetGuestId'] as String?,
+        targetUserId: json['targetUserId'] as String?,
+        customName: json['customName'] as String,
+        createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
+        updatedAt: DateTime.parse(json['updatedAt'] as String).toUtc(),
       );
 }

@@ -295,6 +295,14 @@ class HisaabApiClient {
     return _request('PATCH', path, body: body, extraHeaders: headers);
   }
 
+  Future<Map<String, dynamic>> putJson(
+    String path, {
+    Object? body,
+    Map<String, String>? headers,
+  }) {
+    return _request('PUT', path, body: body, extraHeaders: headers);
+  }
+
   Future<Map<String, dynamic>> deleteJson(
     String path, {
     Object? body,
@@ -360,6 +368,9 @@ class HisaabApiClient {
             .timeout(_timeout),
         'PATCH' => await _http
             .patch(uri, headers: headers, body: encodedBody)
+            .timeout(_timeout),
+        'PUT' => await _http
+            .put(uri, headers: headers, body: encodedBody)
             .timeout(_timeout),
         'DELETE' => await _http
             .delete(uri, headers: headers, body: encodedBody)
@@ -501,6 +512,7 @@ class HisaabApiClient {
       403 => AppErrorCode.forbidden,
       404 => AppErrorCode.notFound,
       409 => AppErrorCode.versionConflict,
+      410 => AppErrorCode.groupDeleted,
       422 => AppErrorCode.validationFailed,
       429 => AppErrorCode.rateLimited,
       _ => AppErrorCode.internal,

@@ -271,6 +271,7 @@ class ApiNotificationRepository implements NotificationRepository {
     'member_removed': NotificationType.memberRemoved,
     'ownership_transferred': NotificationType.ownershipTransferred,
     'payment_reminder': NotificationType.paymentReminder,
+    'guest_linked': NotificationType.guestLinked,
   };
 
   static NotificationItem _fromDto(Map<String, dynamic> json) {

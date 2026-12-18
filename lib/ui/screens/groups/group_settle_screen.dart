@@ -209,7 +209,9 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
           children: [
-            if (!detail.group.isArchived && activeMembers.length >= 2)
+            if (!detail.group.isArchived &&
+                !detail.group.isDeleted &&
+                activeMembers.length >= 2)
               SoftCard(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -412,11 +414,13 @@ class _GroupSettleScreenState extends ConsumerState<GroupSettleScreen> {
                                   'Member';
                           final toName =
                               memberById[s.toMemberId]?.displayName ?? 'Member';
-                          final canDelete = !detail.group.isArchived &&
+                          final isReadOnly =
+                              detail.group.isArchived || detail.group.isDeleted;
+                          final canDelete = !isReadOnly &&
                               !s.isCompleted &&
                               (detail.callerMember.role != MemberRole.member ||
                                   s.createdById == detail.callerMember.id);
-                          final canRespond = !detail.group.isArchived &&
+                          final canRespond = !isReadOnly &&
                               s.isPending &&
                               s.toMemberId == detail.callerMember.id &&
                               s.effectiveRequestedByMemberId !=

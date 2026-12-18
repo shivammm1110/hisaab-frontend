@@ -7,6 +7,7 @@ enum AppErrorCode {
   versionConflict(409, 'VERSION_CONFLICT'),
   memberHasBalance(409, 'MEMBER_HAS_BALANCE'),
   groupArchived(409, 'GROUP_ARCHIVED'),
+  groupDeleted(410, 'GROUP_DELETED'),
   inviteUnusable(409, 'INVITE_UNUSABLE'),
   validationFailed(422, 'VALIDATION_FAILED'),
   splitMismatch(422, 'SPLIT_MISMATCH'),

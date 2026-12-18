@@ -46,11 +46,10 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
 
     final memberById = {for (final m in detail.members) m.id: m};
     final cat = categories[expense.categoryId];
-    final canEdit = !detail.group.isArchived &&
-        (detail.isOneToOne ||
-            detail.callerMember.role != MemberRole.member ||
-            expense.createdById == detail.callerMember.id);
-    final canDelete = !detail.group.isArchived &&
+    final isReadOnly = detail.group.isArchived || detail.group.isDeleted;
+    final canEdit = !isReadOnly &&
+        expense.createdById == detail.callerMember.id;
+    final canDelete = !isReadOnly &&
         (detail.callerMember.role != MemberRole.member ||
             expense.createdById == detail.callerMember.id);
 
@@ -157,12 +156,49 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'v${expense.version}',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.75),
-                        fontSize: 12,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (expense.editCount > 0) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ext.warningSurface,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.edit_rounded,
+                                  size: 12,
+                                  color: ext.warningColor,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Edited',
+                                  style: TextStyle(
+                                    color: ext.warningColor,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Text(
+                          'v${expense.version}',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.75),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -276,11 +312,45 @@ class GroupExpenseDetailScreen extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
-              'Added by ${memberById[expense.createdById]?.displayName ?? 'Member'} · ${CalendarDate.formatTimestamp(expense.createdAt)}'
-              '${expense.updatedById != null ? '\nLast edited by ${memberById[expense.updatedById]?.displayName ?? 'Member'} · ${CalendarDate.formatTimestamp(expense.updatedAt)}' : ''}',
+              'Added by ${memberById[expense.createdById]?.displayName ?? 'Member'} · ${CalendarDate.formatTimestamp(expense.createdAt)}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
+          if (expense.editCount > 0 || expense.updatedById != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: ext.warningSurface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: ext.warningColor.withValues(alpha: 0.3),
+                ),
+              ),
+              child: Row(
+                children: [
+                  PillBadge(
+                    label: expense.editCount > 1
+                        ? 'Edited ${expense.editCount}×'
+                        : 'Edited',
+                    icon: Icons.edit_rounded,
+                    backgroundColor: Colors.white.withValues(alpha: 0.75),
+                    textColor: ext.warningColor,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Last edited by ${expense.editHistory.isNotEmpty ? expense.editHistory.last.editedByName : (memberById[expense.updatedById]?.displayName ?? 'Member')} · ${CalendarDate.formatTimestamp(expense.editHistory.isNotEmpty ? expense.editHistory.last.editedAt : expense.updatedAt)}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: ext.warningColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (expense.editCount > 0 || expense.editHistory.isNotEmpty) ...[
             const SizedBox(height: 20),
             Row(

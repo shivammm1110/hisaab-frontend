@@ -70,8 +70,13 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
       activeTab: GroupSectionTab.settings,
       builder: (context, detail) {
         _init(detail);
-        final isAdminOrOwner = detail.callerMember.role != MemberRole.member;
-        final isOwner = detail.callerMember.role == MemberRole.owner;
+        final isReadOnly = detail.group.isArchived || detail.group.isDeleted;
+        final isAdminOrOwner =
+            !isReadOnly && detail.callerMember.role != MemberRole.member;
+        final isOwner =
+            !detail.group.isDeleted && detail.callerMember.role == MemberRole.owner;
+        final canArchiveToggle =
+            !detail.group.isDeleted && detail.callerMember.role != MemberRole.member;
         final registeredOthers = detail.members
             .where(
               (m) =>
@@ -199,7 +204,7 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
                       ),
                     ],
                   ),
-                  if (isAdminOrOwner) ...[
+                  if (canArchiveToggle) ...[
                     const SizedBox(height: 16),
                     FilledButton(
                       onPressed: _saving ? null : _saveDetails,
@@ -225,7 +230,7 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
                 },
               ),
             ),
-            if (isAdminOrOwner) ...[
+            if (canArchiveToggle) ...[
               const SizedBox(height: 14),
               SoftCard(
                 child: ListTile(

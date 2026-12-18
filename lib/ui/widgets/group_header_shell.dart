@@ -133,6 +133,7 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
     final callerBalance =
         detail.balances.byMemberId(detail.callerMember.id)?.netPaise ?? 0;
     final isDirect = detail.group.isDirect;
+    final showBalancesRedDot = detail.pendingRequestsForCaller.isNotEmpty;
     final visibleTabs = isDirect
         ? const [
             GroupSectionTab.expenses,
@@ -206,11 +207,21 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                                       style: Theme.of(context).textTheme.titleLarge,
                                     ),
                                   ),
-                                  if (detail.group.isArchived) ...[
+                                  if (detail.group.isDeleted) ...[
+                                    const SizedBox(width: 8),
+                                    PillBadge(
+                                      label: 'Deleted',
+                                      backgroundColor:
+                                          context.hisaab.negativeSurface,
+                                      textColor: context.hisaab.negativeColor,
+                                      icon: Icons.block_rounded,
+                                    ),
+                                  ] else if (detail.group.isArchived) ...[
                                     const SizedBox(width: 8),
                                     PillBadge(
                                       label: 'Archived',
-                                      backgroundColor: context.hisaab.warningSurface,
+                                      backgroundColor:
+                                          context.hisaab.warningSurface,
                                       textColor: context.hisaab.warningColor,
                                     ),
                                   ],
@@ -225,7 +236,8 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                             ],
                           ),
                         ),
-                        if (detail.callerMember.role == MemberRole.owner)
+                        if (detail.callerMember.role == MemberRole.owner &&
+                            !detail.group.isDeleted)
                           PopupMenuButton<String>(
                             tooltip: 'Owner options',
                             onSelected: (action) async {
@@ -285,6 +297,106 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                       ],
                     ),
                     const SizedBox(height: 12),
+                    if (detail.group.isDeleted) ...[
+                      SoftCard(
+                        color: context.hisaab.negativeSurface,
+                        borderColor: context.hisaab.negativeColor
+                            .withValues(alpha: 0.35),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.delete_outline_rounded,
+                              color: context.hisaab.negativeColor,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Deleted by ${detail.group.deletedByName ?? 'owner'}',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(
+                                          color: context.hisaab.negativeColor,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'This ${isDirect ? '1-to-1 split' : 'group'} is read-only. You can still view past history or leave to remove it from your list.',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                  if (detail.callerMember.role !=
+                                      MemberRole.owner) ...[
+                                    const SizedBox(height: 10),
+                                    OutlinedButton.icon(
+                                      key: const Key('leave_deleted_group_button'),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor:
+                                            context.hisaab.negativeColor,
+                                        side: BorderSide(
+                                          color: context.hisaab.negativeColor
+                                              .withValues(alpha: 0.45),
+                                        ),
+                                      ),
+                                      onPressed: () async {
+                                        final ok = await showConfirmDialog(
+                                          context,
+                                          title:
+                                              'Leave ${isDirect ? '1-to-1 split' : detail.group.name}?',
+                                          message:
+                                              'This will remove this deleted ${isDirect ? 'split' : 'group'} from your active list without affecting other members.',
+                                          confirmLabel: isDirect
+                                              ? 'Leave split'
+                                              : 'Leave group',
+                                          destructive: true,
+                                        );
+                                        if (!ok || !context.mounted) return;
+                                        try {
+                                          await ref
+                                              .read(groupRepoProvider)
+                                              .leaveGroup(widget.groupId);
+                                          ref
+                                              .read(
+                                                  dataRevisionProvider.notifier)
+                                              .bump();
+                                          if (context.mounted) {
+                                            showAppMessage(
+                                              context,
+                                              isDirect
+                                                  ? 'Left 1-to-1 split.'
+                                                  : 'Left deleted group.',
+                                            );
+                                            context.go('/groups');
+                                          }
+                                        } catch (e) {
+                                          if (context.mounted) {
+                                            showAppError(context, e);
+                                          }
+                                        }
+                                      },
+                                      icon: const Icon(
+                                        Icons.logout_rounded,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        isDirect ? 'Leave split' : 'Leave group',
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     SoftCard(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
@@ -330,6 +442,8 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
                               child: _TabPill(
                                 tab: tab,
                                 selected: tab == widget.activeTab,
+                                showDot: tab == GroupSectionTab.balances &&
+                                    showBalancesRedDot,
                                 onTap: () =>
                                     _navigateTab(context, widget.groupId, tab),
                               ),
@@ -374,11 +488,13 @@ class _TabPill extends StatelessWidget {
   const _TabPill({
     required this.tab,
     required this.selected,
+    this.showDot = false,
     required this.onTap,
   });
 
   final GroupSectionTab tab;
   final bool selected;
+  final bool showDot;
   final VoidCallback onTap;
 
   @override
@@ -419,6 +535,27 @@ class _TabPill extends StatelessWidget {
                       : Theme.of(context).colorScheme.onSurface,
                 ),
               ),
+              if (showDot) ...[
+                const SizedBox(width: 6),
+                Semantics(
+                  label: 'Pending settlement request',
+                  child: Container(
+                    key: const Key('balances_tab_red_dot'),
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: HisaabColors.negative,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: selected
+                            ? Colors.white
+                            : context.hisaab.cardSurface,
+                        width: 1.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

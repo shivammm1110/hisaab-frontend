@@ -17,6 +17,7 @@ import 'package:hisaab/domain/split_calculator.dart';
 import 'package:hisaab/state/providers.dart';
 import 'package:hisaab/ui/screens/groups/group_expense_detail_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expense_form_screen.dart';
+import 'package:hisaab/ui/screens/groups/group_expenses_screen.dart';
 
 void main() {
   setUpAll(() {
@@ -853,6 +854,8 @@ void main() {
     expect(find.text('2 edits'), findsOneWidget);
     expect(find.text('Asha Patel · 2 times'), findsOneWidget);
     expect(find.text('Edited by Asha Patel'), findsNWidgets(2));
+    expect(find.text('Edited 2×'), findsOneWidget);
+    expect(find.textContaining('Last edited by Asha Patel'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.textContaining('Updated after coffee', findRichText: true),
       150,
@@ -871,6 +874,119 @@ void main() {
       find.textContaining('Dinner & Coffee', findRichText: true),
       findsOneWidget,
     );
+
+    // Other participant (Aarav) cannot edit Asha's 1-to-1 expense
+    await authRepo.login(
+      email: SeedData.demoEmail,
+      password: SeedData.demoPassword,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          theme: HisaabTheme.light(),
+          home: GroupExpenseDetailScreen(
+            groupId: 'grp_direct_asha',
+            expenseId: original.id,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Edit expense'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Expense list shows distinct Edited badge and deleted groups show read-only banner + Leave CTA', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = LocalHisaabDatabase.inMemory(seedDemo: true);
+    final authRepo = LocalAuthRepository(db);
+    final groupRepo = LocalGroupRepository(db);
+
+    await authRepo.login(
+      email: 'asha@hisaab.in',
+      password: SeedData.demoPassword,
+    );
+    final directDetail = groupRepo.getGroupDetail('grp_direct_asha');
+    final ashaMember = directDetail.callerMember;
+    final aaravMember = directDetail.members.firstWhere((m) => m.id != ashaMember.id);
+
+    final exp = await groupRepo.createExpense(
+      groupId: 'grp_direct_asha',
+      title: 'Concert Tickets',
+      totalPaise: 200000,
+      splitType: SplitType.equal,
+      categoryId: 'cat_travel',
+      expenseDate: '2026-12-17',
+      payers: [ExpensePayer(memberId: ashaMember.id, paidPaise: 200000)],
+      splitInputs: [
+        SplitParticipantInput(memberId: ashaMember.id),
+        SplitParticipantInput(memberId: aaravMember.id),
+      ],
+      idempotencyKey: 'ui-edit-badge-1',
+    );
+    await groupRepo.updateExpense(
+      groupId: 'grp_direct_asha',
+      expenseId: exp.id,
+      expectedVersion: 1,
+      title: 'Concert + Parking',
+      totalPaise: 220000,
+      splitType: SplitType.equal,
+      categoryId: 'cat_travel',
+      expenseDate: '2026-12-17',
+      payers: [ExpensePayer(memberId: ashaMember.id, paidPaise: 220000)],
+      splitInputs: [
+        SplitParticipantInput(memberId: ashaMember.id),
+        SplitParticipantInput(memberId: aaravMember.id),
+      ],
+    );
+
+    // Log in as Aarav (owner of grp_direct_asha? wait check List row badge for Concert + Parking)
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          theme: HisaabTheme.light(),
+          home: const GroupExpensesScreen(groupId: 'grp_direct_asha'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Concert + Parking'), findsOneWidget);
+    expect(find.text('Edited'), findsWidgets);
+    expect(find.textContaining('Last edited by Asha Patel'), findsOneWidget);
+
+    // Create a group owned by Asha with Aarav, then delete it so Aarav sees read-only + Leave button
+    final trip = await groupRepo.createGroup(
+      name: 'Owner Deleted Crew',
+      type: GroupType.trip,
+      emoji: '🏔️',
+      memberUserIds: [aaravMember.userId!],
+    );
+    await groupRepo.deleteGroup(trip.id);
+
+    await authRepo.login(
+      email: SeedData.demoEmail,
+      password: SeedData.demoPassword,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          theme: HisaabTheme.light(),
+          home: GroupExpensesScreen(groupId: trip.id),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Deleted by Asha Patel'), findsOneWidget);
+    expect(find.byKey(const Key('leave_deleted_group_button')), findsOneWidget);
+    expect(find.text('Add expense'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }
@@ -1100,6 +1216,7 @@ class _SpyGroupRepository implements GroupRepository {
     String? startsOn,
     String? endsOn,
     List<String> memberUserIds = const [],
+    List<GuestMemberInput> guestMembers = const [],
     List<String> placeholderMemberNames = const [],
   }) =>
       _inner.createGroup(
@@ -1111,17 +1228,44 @@ class _SpyGroupRepository implements GroupRepository {
         startsOn: startsOn,
         endsOn: endsOn,
         memberUserIds: memberUserIds,
+        guestMembers: guestMembers,
         placeholderMemberNames: placeholderMemberNames,
       );
   @override
   Future<FoundUserSummary?> searchUserByPhone(String rawPhone) =>
       _inner.searchUserByPhone(rawPhone);
   @override
+  Future<PhoneLookupResult> lookupPhoneParticipant(String rawPhone) =>
+      _inner.lookupPhoneParticipant(rawPhone);
+  @override
   Future<GroupMember> addRegisteredMember({
     required String groupId,
     required String userId,
+    String? customName,
   }) =>
-      _inner.addRegisteredMember(groupId: groupId, userId: userId);
+      _inner.addRegisteredMember(
+        groupId: groupId,
+        userId: userId,
+        customName: customName,
+      );
+  @override
+  Future<GroupMember> addGuestMember({
+    required String groupId,
+    required String name,
+    required String phone,
+  }) =>
+      _inner.addGuestMember(groupId: groupId, name: name, phone: phone);
+  @override
+  Future<GroupMember> updateMemberContactName({
+    required String groupId,
+    required String memberId,
+    required String name,
+  }) =>
+      _inner.updateMemberContactName(
+        groupId: groupId,
+        memberId: memberId,
+        name: name,
+      );
   @override
   Future<Group> updateGroup({
     required String groupId,

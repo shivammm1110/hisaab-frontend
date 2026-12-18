@@ -34,6 +34,7 @@ class _GroupInviteScreenState extends ConsumerState<GroupInviteScreen> {
       groupId: widget.groupId,
       activeTab: GroupSectionTab.invite,
       builder: (context, detail) {
+        final isReadOnly = detail.group.isArchived || detail.group.isDeleted;
         final isAdminOrOwner = detail.callerMember.role != MemberRole.member;
         final placeholders = detail.members
             .where((m) => m.isActive && m.isPlaceholder)
@@ -50,6 +51,15 @@ class _GroupInviteScreenState extends ConsumerState<GroupInviteScreen> {
               SoftCard(
                 child: Text(
                   'Only group Admins or the Owner can generate or revoke invite links.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: ext.mutedText,
+                      ),
+                ),
+              )
+            else if (detail.group.isDeleted)
+              SoftCard(
+                child: Text(
+                  'New invitation links cannot be created because this group was deleted.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: ext.mutedText,
                       ),
@@ -234,23 +244,29 @@ class _GroupInviteScreenState extends ConsumerState<GroupInviteScreen> {
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             subtitle: Text(usesLabel),
-                            trailing: isAdminOrOwner
+                            trailing: (isAdminOrOwner && !isReadOnly)
                                 ? TextButton(
                                     onPressed: () async {
-                                      await ref
-                                          .read(groupRepoProvider)
-                                          .revokeInvite(
-                                            groupId: widget.groupId,
-                                            inviteId: inv.id,
+                                      try {
+                                        await ref
+                                            .read(groupRepoProvider)
+                                            .revokeInvite(
+                                              groupId: widget.groupId,
+                                              inviteId: inv.id,
+                                            );
+                                        ref
+                                            .read(dataRevisionProvider.notifier)
+                                            .bump();
+                                        if (context.mounted) {
+                                          showAppMessage(
+                                            context,
+                                            'Invite link revoked.',
                                           );
-                                      ref
-                                          .read(dataRevisionProvider.notifier)
-                                          .bump();
-                                      if (context.mounted) {
-                                        showAppMessage(
-                                          context,
-                                          'Invite link revoked.',
-                                        );
+                                        }
+                                      } catch (e) {
+                                        if (context.mounted) {
+                                          showAppError(context, e);
+                                        }
                                       }
                                     },
                                     child: Text(

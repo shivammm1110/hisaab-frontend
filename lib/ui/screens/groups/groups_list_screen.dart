@@ -184,7 +184,14 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
     ref.watch(dataRevisionProvider);
     final allItems = ref
         .watch(groupRepoProvider)
-        .listGroups(status: _status, search: _searchCtrl.text);
+        .listGroups(
+          status: _status == GroupStatus.archived ? GroupStatus.archived : null,
+          search: _searchCtrl.text,
+        )
+        .where(
+          (g) => _status == GroupStatus.archived ? true : !g.group.isArchived,
+        )
+        .toList();
 
     final directItems = allItems.where((g) => g.isOneToOne).toList();
     final groupItems = allItems.where((g) => !g.isOneToOne).toList();
@@ -627,17 +634,35 @@ class _DirectSplitCard extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
-                BalanceBadge(
-                  netPaise: item.callerNetPaise,
-                  positivePrefix: 'You are owed ',
-                  negativePrefix: 'You owe ',
-                  zeroLabel: 'Settled up',
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    BalanceBadge(
+                      netPaise: item.callerNetPaise,
+                      positivePrefix: 'You are owed ',
+                      negativePrefix: 'You owe ',
+                      zeroLabel: 'Settled up',
+                    ),
+                    if (item.group.isDeleted)
+                      PillBadge(
+                        label: item.group.deletedByName != null
+                            ? 'Deleted by ${item.group.deletedByName}'
+                            : 'Deleted by owner',
+                        backgroundColor: ext.negativeSurface,
+                        textColor: ext.negativeColor,
+                        icon: Icons.block_rounded,
+                      ),
+                  ],
                 ),
               ],
             ),
           ),
           const SizedBox(width: 4),
-          if (!isPureDirect && item.callerMember.role == MemberRole.owner)
+          if (!isPureDirect &&
+              !item.group.isDeleted &&
+              item.callerMember.role == MemberRole.owner)
             PopupMenuButton<String>(
               tooltip: 'Owner actions',
               onSelected: (action) {
@@ -731,13 +756,22 @@ class _GroupCard extends StatelessWidget {
                       negativePrefix: 'You owe ',
                       zeroLabel: 'Settled up',
                     ),
+                    if (item.group.isDeleted)
+                      PillBadge(
+                        label: item.group.deletedByName != null
+                            ? 'Deleted by ${item.group.deletedByName}'
+                            : 'Deleted by owner',
+                        backgroundColor: ext.negativeSurface,
+                        textColor: ext.negativeColor,
+                        icon: Icons.block_rounded,
+                      ),
                   ],
                 ),
               ],
             ),
           ),
           const SizedBox(width: 4),
-          if (item.callerMember.role == MemberRole.owner)
+          if (item.callerMember.role == MemberRole.owner && !item.group.isDeleted)
             PopupMenuButton<String>(
               tooltip: 'Owner actions',
               onSelected: (action) {

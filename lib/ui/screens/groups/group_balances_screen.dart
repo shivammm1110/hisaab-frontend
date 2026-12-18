@@ -72,14 +72,8 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
         final plan = detail.settlementPlan;
         final balances = detail.balances.members;
         final memberById = {for (final m in detail.members) m.id: m};
-        final pendingForMe = detail.settlements
-            .where(
-              (s) =>
-                  s.isPending &&
-                  s.toMemberId == detail.callerMember.id &&
-                  s.effectiveRequestedByMemberId != detail.callerMember.id,
-            )
-            .toList();
+        final pendingForMe = detail.pendingRequestsForCaller;
+        final isReadOnly = detail.group.isArchived || detail.group.isDeleted;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -126,8 +120,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                         const SizedBox(height: 10),
                         SettlementDecisionActions(
                           settlementId: s.id,
-                          isBusy: _busySettlementIds.contains(s.id) ||
-                              detail.group.isArchived,
+                          isBusy: _busySettlementIds.contains(s.id) || isReadOnly,
                           onAccept: () => _respondSettlement(s, accept: true),
                           onReject: (reason) => _respondSettlement(
                             s,
@@ -190,7 +183,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                         ],
                       ),
                     ),
-                    if (!detail.group.isArchived)
+                    if (!isReadOnly)
                       TextButton(
                         onPressed: () => context.push('/groups/$groupId/settle'),
                         child: const Text('Record entry'),
@@ -270,7 +263,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                           existingPending
                                                   .effectiveRequestedByMemberId !=
                                               detail.callerMember.id &&
-                                          !detail.group.isArchived;
+                                          !isReadOnly;
                                   if (canConfirmAsRecipient) {
                                     final isBusy = _busySettlementIds
                                         .contains(existingPending.id);
@@ -297,7 +290,7 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                     icon: Icons.schedule_rounded,
                                   );
                                 }
-                                if (!detail.group.isArchived &&
+                                if (!isReadOnly &&
                                     step.fromMember.id ==
                                         detail.callerMember.id) {
                                   return FilledButton.tonalIcon(
@@ -322,7 +315,8 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                 return const SizedBox.shrink();
                               },
                             ),
-                            if (step.fromMember.isActive &&
+                            if (!isReadOnly &&
+                                step.fromMember.isActive &&
                                 step.fromMember.id != detail.callerMember.id &&
                                 !step.fromMember.isPlaceholder)
                               OutlinedButton.icon(

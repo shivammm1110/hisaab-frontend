@@ -381,6 +381,7 @@ class ApiGroupRepository implements GroupRepository {
     String? startsOn,
     String? endsOn,
     List<String> memberUserIds = const [],
+    List<GuestMemberInput> guestMembers = const [],
     List<String> placeholderMemberNames = const [],
   }) async {
     _requireActor();
@@ -393,10 +394,12 @@ class ApiGroupRepository implements GroupRepository {
         field: 'name',
       );
     }
-    if (kind == GroupKind.direct && memberUserIds.length != 1) {
+    if (kind == GroupKind.direct &&
+        (memberUserIds.length + guestMembers.length != 1 ||
+            placeholderMemberNames.isNotEmpty)) {
       throw AppException(
         AppErrorCode.validationFailed,
-        'Select 1 registered friend to start a 1-to-1 split.',
+        'Select 1 friend or enter their mobile number to start a 1-to-1 split.',
         field: 'memberUserIds',
       );
     }
@@ -414,6 +417,10 @@ class ApiGroupRepository implements GroupRepository {
         if (endsOn != null && endsOn.trim().isNotEmpty)
           'endsOn': endsOn.trim(),
         'memberUserIds': memberUserIds,
+        if (guestMembers.isNotEmpty)
+          'guestMembers': guestMembers
+              .map((g) => {'name': g.name.trim(), 'phone': g.phone.trim()})
+              .toList(),
         'placeholderMemberNames': placeholderMemberNames
             .map((e) => e.trim())
             .where((e) => e.isNotEmpty)
@@ -428,7 +435,7 @@ class ApiGroupRepository implements GroupRepository {
   }
 
   @override
-  Future<FoundUserSummary?> searchUserByPhone(String rawPhone) async {
+  Future<PhoneLookupResult> lookupPhoneParticipant(String rawPhone) async {
     _requireActor();
     final normalized = PhoneUtils.normalize(rawPhone, field: 'phone');
     final res = await _client.getJson(
@@ -436,30 +443,88 @@ class ApiGroupRepository implements GroupRepository {
       query: {'phone': normalized},
     );
     final data = res['data'] as Map<String, dynamic>? ?? const {};
-    if (data['found'] != true || data['user'] == null) {
-      return null;
-    }
-    final userJson = data['user'] as Map<String, dynamic>;
-    return FoundUserSummary(
-      id: userJson['id'] as String,
-      name: userJson['name'] as String,
-      isSelf: (data['isSelf'] as bool?) ?? false,
+    final savedContactName = data['savedContactName'] as String?;
+    final userJson = data['user'] as Map<String, dynamic>?;
+    final guestJson = data['guest'] as Map<String, dynamic>?;
+    return PhoneLookupResult(
+      user: (data['found'] == true && userJson != null)
+          ? FoundUserSummary(
+              id: userJson['id'] as String,
+              name: userJson['name'] as String,
+              isSelf: (data['isSelf'] as bool?) ?? false,
+              savedContactName: savedContactName,
+            )
+          : null,
+      guest: guestJson != null
+          ? FoundGuestSummary(
+              id: guestJson['id'] as String,
+              defaultName: guestJson['defaultName'] as String,
+              phoneMasked: (guestJson['phoneMasked'] as String?) ?? '',
+            )
+          : null,
+      savedContactName: savedContactName,
     );
+  }
+
+  @override
+  Future<FoundUserSummary?> searchUserByPhone(String rawPhone) async {
+    final lookup = await lookupPhoneParticipant(rawPhone);
+    return lookup.user;
   }
 
   @override
   Future<GroupMember> addRegisteredMember({
     required String groupId,
     required String userId,
+    String? customName,
   }) async {
     _requireActor();
     final res = await _client.postJson(
       '/api/v1/groups/$groupId/members',
-      body: {'userId': userId},
+      body: {
+        'userId': userId,
+        if (customName != null && customName.trim().isNotEmpty)
+          'customName': customName.trim(),
+      },
     );
     final added = _memberFromDto(res['data'] as Map<String, dynamic>);
     await _hydrateGroupDetail(groupId);
     return added;
+  }
+
+  @override
+  Future<GroupMember> addGuestMember({
+    required String groupId,
+    required String name,
+    required String phone,
+  }) async {
+    _requireActor();
+    final res = await _client.postJson(
+      '/api/v1/groups/$groupId/members',
+      body: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+      },
+    );
+    final added = _memberFromDto(res['data'] as Map<String, dynamic>);
+    await _hydrateGroupDetail(groupId);
+    return added;
+  }
+
+  @override
+  Future<GroupMember> updateMemberContactName({
+    required String groupId,
+    required String memberId,
+    required String name,
+  }) async {
+    _requireActor();
+    final res = await _client.putJson(
+      '/api/v1/groups/$groupId/members/$memberId/contact-name',
+      body: {'name': name.trim()},
+    );
+    final updated = _memberFromDto(res['data'] as Map<String, dynamic>);
+    await _hydrateGroupDetail(groupId);
+    return updated;
   }
 
   @override
@@ -936,7 +1001,8 @@ class ApiGroupRepository implements GroupRepository {
       emoji: (json['emoji'] as String?) ?? '✨',
       description: (json['description'] as String?) ?? '',
       currency: (json['currency'] as String?) ?? 'INR',
-      status: GroupStatus.values.byName(json['status'] as String),
+      status: GroupStatus.values.asNameMap()[json['status'] as String?] ??
+          GroupStatus.active,
       startsOn: json['startsOn'] as String?,
       endsOn: json['endsOn'] as String?,
       createdById: json['createdById'] as String,
@@ -945,17 +1011,24 @@ class ApiGroupRepository implements GroupRepository {
       deletedAt: json['deletedAt'] != null
           ? DateTime.parse(json['deletedAt'] as String).toUtc()
           : null,
+      deletedByName: json['deletedByName'] as String?,
     );
   }
 
   static GroupMember _memberFromDto(Map<String, dynamic> json) {
     final userId = json['userId'] as String?;
     final displayName = (json['displayName'] as String?) ?? 'Member';
+    final isGuest = (json['isGuest'] as bool?) ?? false;
+    final guestPhoneMasked = json['guestPhoneMasked'] as String?;
+    final hasCustomName = (json['hasCustomName'] as bool?) ?? false;
     return GroupMember(
       id: json['id'] as String,
       groupId: json['groupId'] as String,
       userId: userId,
-      placeholderName: userId == null ? displayName : null,
+      guestPhoneMasked: guestPhoneMasked,
+      isGuestFlag: isGuest,
+      hasCustomName: hasCustomName,
+      placeholderName: (userId == null && !isGuest) ? displayName : null,
       displayNameSnapshot: displayName,
       role: MemberRole.values.byName(json['role'] as String),
       status: MemberStatus.values.byName(json['status'] as String),
@@ -1129,6 +1202,7 @@ class ApiGroupRepository implements GroupRepository {
     'group_updated': GroupActivityAction.groupUpdated,
     'group_archived': GroupActivityAction.groupArchived,
     'group_unarchived': GroupActivityAction.groupUnarchived,
+    'group_deleted': GroupActivityAction.groupDeleted,
     'expense_added': GroupActivityAction.expenseAdded,
     'expense_updated': GroupActivityAction.expenseUpdated,
     'expense_deleted': GroupActivityAction.expenseDeleted,

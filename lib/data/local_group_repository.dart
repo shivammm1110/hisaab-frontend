@@ -29,7 +29,6 @@ class LocalGroupRepository implements GroupRepository {
     final items = <GroupListItem>[];
 
     for (final g in _db.groups) {
-      if (g.isDeleted) continue;
       if (status != null && g.status != status) continue;
 
       GroupMember? caller;
@@ -43,6 +42,12 @@ class LocalGroupRepository implements GroupRepository {
         }
       }
       if (caller == null) continue;
+      if (g.isDeleted && caller.role == MemberRole.owner) continue;
+
+      final mappedGroupMembers = groupMembers
+          .map((m) => _db.mapMemberForViewer(m, actor.id))
+          .toList();
+      final mappedCaller = _db.mapMemberForViewer(caller, actor.id);
 
       final liveExpenses = _db.expenses
           .where((e) => e.groupId == g.id && !e.isDeleted)
@@ -70,21 +75,21 @@ class LocalGroupRepository implements GroupRepository {
       }
 
       final orderedActive = SplitCalculator.orderMembers(
-        groupMembers.where((m) => m.isActive),
+        mappedGroupMembers.where((m) => m.isActive),
       );
       final latestExpenseTitle =
           liveExpenses.isNotEmpty ? liveExpenses.first.title : null;
 
       final balances = BalanceCalculator.compute(
-        members: groupMembers,
+        members: mappedGroupMembers,
         expenses: liveExpenses,
         settlements: liveSettlements,
       );
-      final callerBalance = balances.byMemberId(caller.id);
+      final callerBalance = balances.byMemberId(mappedCaller.id);
 
       final item = GroupListItem(
         group: g,
-        callerMember: caller,
+        callerMember: mappedCaller,
         members: orderedActive,
         totalSpentPaise: balances.groupTotalPaise,
         callerNetPaise: callerBalance?.netPaise ?? 0,
@@ -115,9 +120,12 @@ class LocalGroupRepository implements GroupRepository {
 
   @override
   GroupDetailData getGroupDetail(String groupId) {
-    final access = _db.requireActiveGroupMember(groupId);
+    final access = _db.requireActiveGroupMember(groupId, allowDeleted: true);
+    final actorId = _db.requireUser().id;
     final allMembers = SplitCalculator.orderMembers(
-      _db.groupMembers.where((m) => m.groupId == groupId),
+      _db.groupMembers
+          .where((m) => m.groupId == groupId)
+          .map((m) => _db.mapMemberForViewer(m, actorId)),
     );
     final liveExpenses = _db.expenses
         .where((e) => e.groupId == groupId && !e.isDeleted)
@@ -155,7 +163,7 @@ class LocalGroupRepository implements GroupRepository {
 
     return GroupDetailData(
       group: access.group,
-      callerMember: access.member,
+      callerMember: _db.mapMemberForViewer(access.member, actorId),
       members: allMembers,
       expenses: liveExpenses,
       settlements: liveSettlements,
@@ -168,13 +176,158 @@ class LocalGroupRepository implements GroupRepository {
 
   @override
   Expense getExpenseDetail(String groupId, String expenseId) {
-    _db.requireActiveGroupMember(groupId);
+    _db.requireActiveGroupMember(groupId, allowDeleted: true);
     for (final e in _db.expenses) {
       if (e.id == expenseId && e.groupId == groupId && !e.isDeleted) {
         return e;
       }
     }
     throw AppException(AppErrorCode.notFound, 'Expense not found.');
+  }
+
+  static String _maskPhone(String e164) {
+    final clean = e164.trim();
+    if (clean.length < 6) return clean;
+    final prefix = clean.startsWith('+91') ? clean.substring(3) : clean;
+    if (prefix.length < 6) return clean;
+    return '${prefix.substring(0, 2)}••••${prefix.substring(prefix.length - 4)}';
+  }
+
+  void _upsertUserContactAliasLocal({
+    required String ownerUserId,
+    String? targetPhone,
+    String? targetGuestId,
+    String? targetUserId,
+    required String customName,
+    required DateTime now,
+  }) {
+    final cleanName = customName.trim();
+    bool matches(UserContact c) {
+      if (c.ownerUserId != ownerUserId) return false;
+      if (targetPhone != null && c.targetPhone == targetPhone) return true;
+      if (targetUserId != null && c.targetUserId == targetUserId) return true;
+      if (targetGuestId != null && c.targetGuestId == targetGuestId) return true;
+      return false;
+    }
+
+    if (cleanName.isEmpty) {
+      _db.userContacts.removeWhere(matches);
+      return;
+    }
+
+    final existingIdx = _db.userContacts.indexWhere(matches);
+    if (existingIdx >= 0) {
+      _db.userContacts[existingIdx] = _db.userContacts[existingIdx].copyWith(
+        customName: cleanName,
+        targetPhone: targetPhone,
+        targetGuestId: targetGuestId,
+        targetUserId: targetUserId,
+        updatedAt: now,
+      );
+      return;
+    }
+
+    _db.userContacts.add(
+      UserContact(
+        id: _db.newId('uct'),
+        ownerUserId: ownerUserId,
+        targetPhone: targetPhone,
+        targetGuestId: targetGuestId,
+        targetUserId: targetUserId,
+        customName: cleanName,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+  }
+
+  ({
+    UserProfile? user,
+    GuestUser? guest,
+    String phone,
+    String customName,
+  }) _resolvePhoneParticipantLocal({
+    required UserProfile actor,
+    required String name,
+    required String rawPhone,
+    required DateTime now,
+  }) {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty || cleanName.length > 50) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Member name must be 1–50 characters.',
+        field: 'name',
+      );
+    }
+    final normalizedPhone = PhoneUtils.tryNormalize(rawPhone);
+    if (normalizedPhone == null) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Enter a valid 10-digit mobile number.',
+        field: 'phone',
+      );
+    }
+    final actorPhone =
+        actor.phone != null ? PhoneUtils.tryNormalize(actor.phone!) : null;
+    if (actorPhone != null && actorPhone == normalizedPhone) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'You are already a member of this group.',
+        field: 'phone',
+      );
+    }
+
+    final regMatch = _db.users.cast<UserProfile?>().firstWhere(
+          (u) => u != null && !u.isDeleted && u.phone == normalizedPhone,
+          orElse: () => null,
+        );
+    if (regMatch != null) {
+      return (
+        user: regMatch,
+        guest: null,
+        phone: normalizedPhone,
+        customName: cleanName,
+      );
+    }
+
+    var guest = _db.guestUsers.cast<GuestUser?>().firstWhere(
+          (g) => g != null && g.phone == normalizedPhone,
+          orElse: () => null,
+        );
+    if (guest == null) {
+      guest = GuestUser(
+        id: _db.newId('gst'),
+        phone: normalizedPhone,
+        defaultName: cleanName,
+        createdByUserId: actor.id,
+        createdAt: now,
+        updatedAt: now,
+      );
+      _db.guestUsers.add(guest);
+    }
+
+    if (guest.linkedUserId != null) {
+      final linkedUser = _db.users.cast<UserProfile?>().firstWhere(
+            (u) => u != null && !u.isDeleted && u.id == guest!.linkedUserId,
+            orElse: () => null,
+          );
+      if (linkedUser != null) {
+        return (
+          user: linkedUser,
+          guest: null,
+          phone: normalizedPhone,
+          customName: cleanName,
+        );
+      }
+    }
+
+    return (
+      user: null,
+      guest: guest,
+      phone: normalizedPhone,
+      customName: cleanName,
+    );
   }
 
   @override
@@ -187,18 +340,24 @@ class LocalGroupRepository implements GroupRepository {
     String? startsOn,
     String? endsOn,
     List<String> memberUserIds = const [],
+    List<GuestMemberInput> guestMembers = const [],
     List<String> placeholderMemberNames = const [],
   }) async {
     final actor = _db.requireUser();
     final uniqueMemberUserIds =
         memberUserIds.where((id) => id != actor.id).toSet().toList();
+    final cleanedPlaceholders = placeholderMemberNames
+        .map((n) => n.trim())
+        .where((n) => n.isNotEmpty)
+        .toList();
     final cleanName = name.trim();
 
     if (kind == GroupKind.direct) {
-      if (uniqueMemberUserIds.length != 1 || placeholderMemberNames.isNotEmpty) {
+      if (cleanedPlaceholders.isNotEmpty ||
+          uniqueMemberUserIds.length + guestMembers.length != 1) {
         throw AppException(
           AppErrorCode.validationFailed,
-          'Select 1 registered friend to start a 1-to-1 split.',
+          'Select 1 friend or enter their mobile number to start a 1-to-1 split.',
           field: 'memberUserIds',
         );
       }
@@ -226,8 +385,79 @@ class LocalGroupRepository implements GroupRepository {
     }
 
     return _db.runTransaction(() {
+      final now = DateTime.now().toUtc();
+      final orderedRegistered = <UserProfile>[];
+      final seenRegIds = <String>{};
+      for (final uid in uniqueMemberUserIds) {
+        final match = _db.users.cast<UserProfile?>().firstWhere(
+              (u) => u != null && u.id == uid && !u.isDeleted,
+              orElse: () => null,
+            );
+        if (match == null) {
+          throw AppException(
+            AppErrorCode.validationFailed,
+            'Selected user not found.',
+            field: 'memberUserIds',
+          );
+        }
+        if (seenRegIds.add(match.id)) {
+          orderedRegistered.add(match);
+        }
+      }
+
+      final seenGuestIds = <String>{};
+      final resolvedGuests = <({GuestUser guest, String phone, String customName})>[];
+      final customAliases = <({
+        String? phone,
+        String? guestId,
+        String? userId,
+        String customName,
+      })>[];
+
+      for (final g in guestMembers) {
+        final res = _resolvePhoneParticipantLocal(
+          actor: actor,
+          name: g.name,
+          rawPhone: g.phone,
+          now: now,
+        );
+        if (res.user != null) {
+          if (seenRegIds.add(res.user!.id)) {
+            orderedRegistered.add(res.user!);
+          }
+          if (res.customName.isNotEmpty && res.customName != res.user!.name) {
+            customAliases.add((
+              phone: res.phone,
+              guestId: null,
+              userId: res.user!.id,
+              customName: res.customName,
+            ));
+          }
+        } else {
+          final guest = res.guest!;
+          if (seenGuestIds.add(guest.id)) {
+            resolvedGuests.add((
+              guest: guest,
+              phone: res.phone,
+              customName: res.customName,
+            ));
+          }
+          customAliases.add((
+            phone: res.phone,
+            guestId: guest.id,
+            userId: null,
+            customName: res.customName,
+          ));
+        }
+      }
+
       if (kind == GroupKind.direct) {
-        final friendId = uniqueMemberUserIds.first;
+        final friendUserId =
+            orderedRegistered.length == 1 ? orderedRegistered.first.id : null;
+        final friendGuestId =
+            orderedRegistered.isEmpty && resolvedGuests.length == 1
+                ? resolvedGuests.first.guest.id
+                : null;
         for (var i = 0; i < _db.groups.length; i++) {
           final existing = _db.groups[i];
           if (existing.isDeleted || !existing.isDirect) continue;
@@ -237,17 +467,35 @@ class LocalGroupRepository implements GroupRepository {
                 m.userId == actor.id &&
                 m.isActive,
           );
-          final hasFriend = _db.groupMembers.any(
-            (m) =>
-                m.groupId == existing.id &&
-                m.userId == friendId &&
-                m.isActive,
-          );
-          if (hasActor && hasFriend) {
+          final hasPeer = friendUserId != null
+              ? _db.groupMembers.any(
+                  (m) =>
+                      m.groupId == existing.id &&
+                      m.userId == friendUserId &&
+                      m.isActive,
+                )
+              : friendGuestId != null &&
+                  _db.groupMembers.any(
+                    (m) =>
+                        m.groupId == existing.id &&
+                        m.guestUserId == friendGuestId &&
+                        m.isActive,
+                  );
+          if (hasActor && hasPeer) {
+            for (final alias in customAliases) {
+              _upsertUserContactAliasLocal(
+                ownerUserId: actor.id,
+                targetPhone: alias.phone,
+                targetGuestId: alias.guestId,
+                targetUserId: alias.userId,
+                customName: alias.customName,
+                now: now,
+              );
+            }
             if (existing.isArchived) {
               final reactivated = existing.copyWith(
                 status: GroupStatus.active,
-                updatedAt: DateTime.now().toUtc(),
+                updatedAt: now,
               );
               _db.groups[i] = reactivated;
               return reactivated;
@@ -257,28 +505,27 @@ class LocalGroupRepository implements GroupRepository {
         }
       }
 
-      final now = DateTime.now().toUtc();
       final groupId = _db.newId('grp');
-      UserProfile? directFriend;
-      if (kind == GroupKind.direct) {
-        directFriend = _db.users.cast<UserProfile?>().firstWhere(
-              (u) => u != null && u.id == uniqueMemberUserIds.first && !u.isDeleted,
-              orElse: () => null,
-            );
-        if (directFriend == null) {
-          throw AppException(
-            AppErrorCode.validationFailed,
-            'Selected user not found.',
-            field: 'memberUserIds',
-          );
-        }
+      String peerDisplayName = 'Friend';
+      if (orderedRegistered.isNotEmpty) {
+        final firstReg = orderedRegistered.first;
+        final alias = customAliases.cast<({
+          String? phone,
+          String? guestId,
+          String? userId,
+          String customName,
+        })?>().firstWhere(
+          (a) => a?.userId == firstReg.id,
+          orElse: () => null,
+        );
+        peerDisplayName = alias?.customName ?? firstReg.name;
+      } else if (resolvedGuests.isNotEmpty) {
+        peerDisplayName = resolvedGuests.first.customName;
       }
 
       final effectiveType = kind == GroupKind.direct ? GroupType.friends : type;
       final resolvedName = kind == GroupKind.direct
-          ? (cleanName.isNotEmpty
-              ? cleanName
-              : '${actor.name} & ${directFriend!.name}')
+          ? (cleanName.isNotEmpty ? cleanName : '${actor.name} & $peerDisplayName')
           : cleanName;
 
       final group = Group(
@@ -315,20 +562,7 @@ class LocalGroupRepository implements GroupRepository {
       _db.groupMembers.add(ownerMember);
 
       var offsetMs = 1;
-      final addedUserIds = <String>{actor.id};
-      for (final uid in uniqueMemberUserIds) {
-        if (!addedUserIds.add(uid)) continue;
-        final userMatch = _db.users.cast<UserProfile?>().firstWhere(
-              (u) => u != null && u.id == uid && !u.isDeleted,
-              orElse: () => null,
-            );
-        if (userMatch == null) {
-          throw AppException(
-            AppErrorCode.validationFailed,
-            'Selected user not found.',
-            field: 'memberUserIds',
-          );
-        }
+      for (final userMatch in orderedRegistered) {
         final gm = GroupMember(
           id: _db.newId('gm'),
           groupId: groupId,
@@ -359,9 +593,26 @@ class LocalGroupRepository implements GroupRepository {
         );
       }
 
-      for (final rawName in placeholderMemberNames) {
-        final memberName = rawName.trim();
-        if (memberName.isEmpty) continue;
+      for (final g in resolvedGuests) {
+        _db.groupMembers.add(
+          GroupMember(
+            id: _db.newId('gm'),
+            groupId: groupId,
+            userId: null,
+            guestUserId: g.guest.id,
+            guestPhone: g.phone,
+            guestPhoneMasked: _maskPhone(g.phone),
+            isGuestFlag: true,
+            displayNameSnapshot: g.guest.defaultName,
+            role: MemberRole.member,
+            status: MemberStatus.active,
+            joinedAt: now.add(Duration(milliseconds: offsetMs++)),
+            addedByUserId: actor.id,
+          ),
+        );
+      }
+
+      for (final memberName in cleanedPlaceholders) {
         _db.groupMembers.add(
           GroupMember(
             id: _db.newId('gm'),
@@ -377,6 +628,17 @@ class LocalGroupRepository implements GroupRepository {
         );
       }
 
+      for (final alias in customAliases) {
+        _upsertUserContactAliasLocal(
+          ownerUserId: actor.id,
+          targetPhone: alias.phone,
+          targetGuestId: alias.guestId,
+          targetUserId: alias.userId,
+          customName: alias.customName,
+          now: now,
+        );
+      }
+
       _appendActivity(
         groupId: groupId,
         actorMemberId: ownerMember.id,
@@ -384,7 +646,7 @@ class LocalGroupRepository implements GroupRepository {
         entityType: 'group',
         entityId: groupId,
         summary: kind == GroupKind.direct
-            ? '${actor.name} started a 1-to-1 split with ${directFriend!.name}'
+            ? '${actor.name} started a 1-to-1 split with $peerDisplayName'
             : '${actor.name} created ${group.name}',
         now: now,
       );
@@ -501,10 +763,26 @@ class LocalGroupRepository implements GroupRepository {
     await _db.runTransaction(() {
       final now = DateTime.now().toUtc();
       final idx = _db.groups.indexWhere((g) => g.id == groupId);
-      _db.groups[idx] = access.group.copyWith(deletedAt: now, updatedAt: now);
+      _db.groups[idx] = access.group.copyWith(
+        status: GroupStatus.deleted,
+        deletedAt: now,
+        deletedByName: access.member.displayNameSnapshot,
+        updatedAt: now,
+      );
       _rejectPendingSettlements(
         groupId: groupId,
         respondedByMemberId: access.member.id,
+        now: now,
+      );
+      _appendActivity(
+        groupId: groupId,
+        actorMemberId: access.member.id,
+        action: GroupActivityAction.groupDeleted,
+        entityType: 'group',
+        entityId: groupId,
+        summary: access.group.isDirect
+            ? '${access.member.displayNameSnapshot} deleted the 1-to-1 split'
+            : '${access.member.displayNameSnapshot} deleted the group',
         now: now,
       );
       _db.notifications.removeWhere(
@@ -559,25 +837,150 @@ class LocalGroupRepository implements GroupRepository {
   }
 
   @override
-  Future<FoundUserSummary?> searchUserByPhone(String rawPhone) async {
+  Future<PhoneLookupResult> lookupPhoneParticipant(String rawPhone) async {
     final actor = _db.requireUser();
     final normalized = PhoneUtils.normalize(rawPhone, field: 'phone');
+    String? savedContactName;
+    for (final c in _db.userContacts) {
+      if (c.ownerUserId == actor.id &&
+          c.targetPhone == normalized &&
+          c.customName.trim().isNotEmpty) {
+        savedContactName = c.customName.trim();
+        break;
+      }
+    }
     for (final u in _db.users) {
       if (!u.isDeleted && u.phone == normalized) {
-        return FoundUserSummary(
-          id: u.id,
-          name: u.name,
-          isSelf: u.id == actor.id,
+        for (final c in _db.userContacts) {
+          if (c.ownerUserId == actor.id &&
+              c.targetUserId == u.id &&
+              c.customName.trim().isNotEmpty) {
+            savedContactName = c.customName.trim();
+            break;
+          }
+        }
+        return PhoneLookupResult(
+          user: FoundUserSummary(
+            id: u.id,
+            name: u.name,
+            isSelf: u.id == actor.id,
+            savedContactName: savedContactName,
+          ),
+          savedContactName: savedContactName,
         );
       }
     }
-    return null;
+    for (final g in _db.guestUsers) {
+      if (g.phone == normalized) {
+        for (final c in _db.userContacts) {
+          if (c.ownerUserId == actor.id &&
+              c.targetGuestId == g.id &&
+              c.customName.trim().isNotEmpty) {
+            savedContactName = c.customName.trim();
+            break;
+          }
+        }
+        return PhoneLookupResult(
+          guest: FoundGuestSummary(
+            id: g.id,
+            defaultName: g.defaultName,
+            phoneMasked: _maskPhone(g.phone),
+          ),
+          savedContactName: savedContactName,
+        );
+      }
+    }
+    return PhoneLookupResult(savedContactName: savedContactName);
+  }
+
+  @override
+  Future<FoundUserSummary?> searchUserByPhone(String rawPhone) async {
+    final result = await lookupPhoneParticipant(rawPhone);
+    return result.user;
+  }
+
+  GroupMember _attachRegisteredMemberLocal({
+    required ({Group group, GroupMember member}) access,
+    required UserProfile targetUser,
+    String? customName,
+  }) {
+    final groupId = access.group.id;
+    final actorId = access.member.userId!;
+    final existingIdx = _db.groupMembers.indexWhere(
+      (m) => m.groupId == groupId && m.userId == targetUser.id,
+    );
+    if (existingIdx >= 0 && _db.groupMembers[existingIdx].isActive) {
+      throw AppException(
+        AppErrorCode.badRequest,
+        '${targetUser.name} is already an active member of this group.',
+      );
+    }
+
+    final activeCount =
+        _db.groupMembers.where((m) => m.groupId == groupId && m.isActive).length;
+    if (activeCount >= 50) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Groups support up to 50 active members.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    late GroupMember added;
+    if (existingIdx >= 0) {
+      added = _db.groupMembers[existingIdx].copyWith(
+        displayNameSnapshot: targetUser.name,
+        status: MemberStatus.active,
+        role: MemberRole.member,
+        clearLeftAt: true,
+      );
+      _db.groupMembers[existingIdx] = added;
+    } else {
+      added = GroupMember(
+        id: _db.newId('gm'),
+        groupId: groupId,
+        userId: targetUser.id,
+        displayNameSnapshot: targetUser.name,
+        role: MemberRole.member,
+        status: MemberStatus.active,
+        joinedAt: now,
+        addedByUserId: actorId,
+      );
+      _db.groupMembers.add(added);
+    }
+
+    final trimmedCustom = customName?.trim() ?? '';
+    final normalizedPhone = targetUser.phone != null
+        ? PhoneUtils.tryNormalize(targetUser.phone!)
+        : null;
+    if (trimmedCustom.isNotEmpty && trimmedCustom != targetUser.name) {
+      _upsertUserContactAliasLocal(
+        ownerUserId: actorId,
+        targetPhone: normalizedPhone,
+        targetUserId: targetUser.id,
+        customName: trimmedCustom,
+        now: now,
+      );
+    }
+
+    _touchGroup(groupId, now);
+    _appendActivity(
+      groupId: groupId,
+      actorMemberId: access.member.id,
+      action: GroupActivityAction.memberAdded,
+      entityType: 'member',
+      entityId: added.id,
+      summary: '${access.member.displayName} added ${targetUser.name}',
+      now: now,
+    );
+    return _db.mapMemberForViewer(added, actorId);
   }
 
   @override
   Future<GroupMember> addRegisteredMember({
     required String groupId,
     required String userId,
+    String? customName,
   }) async {
     final access = _db.requireActiveGroupMember(
       groupId,
@@ -594,14 +997,55 @@ class LocalGroupRepository implements GroupRepository {
       throw AppException(AppErrorCode.notFound, 'User not found.');
     }
 
+    return _db.runTransaction(
+      () => _attachRegisteredMemberLocal(
+        access: access,
+        targetUser: targetUser,
+        customName: customName,
+      ),
+    );
+  }
+
+  @override
+  Future<GroupMember> addGuestMember({
+    required String groupId,
+    required String name,
+    required String phone,
+  }) async {
+    final access = _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    _requireAdminOrOwner(access.member);
+    _requireMultiPersonGroup(access.group);
+    final actor = _db.requireUser();
+
     return _db.runTransaction(() {
+      final now = DateTime.now().toUtc();
+      final res = _resolvePhoneParticipantLocal(
+        actor: actor,
+        name: name,
+        rawPhone: phone,
+        now: now,
+      );
+      if (res.user != null) {
+        return _attachRegisteredMemberLocal(
+          access: access,
+          targetUser: res.user!,
+          customName: res.customName,
+        );
+      }
+
+      final guest = res.guest!;
       final existingIdx = _db.groupMembers.indexWhere(
-        (m) => m.groupId == groupId && m.userId == targetUser.id,
+        (m) =>
+            m.groupId == groupId &&
+            (m.guestUserId == guest.id || m.guestPhone == res.phone),
       );
       if (existingIdx >= 0 && _db.groupMembers[existingIdx].isActive) {
         throw AppException(
           AppErrorCode.badRequest,
-          '${targetUser.name} is already an active member of this group.',
+          '${res.customName} is already an active member of this group.',
         );
       }
 
@@ -615,11 +1059,14 @@ class LocalGroupRepository implements GroupRepository {
         );
       }
 
-      final now = DateTime.now().toUtc();
       late GroupMember added;
       if (existingIdx >= 0) {
         added = _db.groupMembers[existingIdx].copyWith(
-          displayNameSnapshot: targetUser.name,
+          displayNameSnapshot: guest.defaultName,
+          guestUserId: guest.id,
+          guestPhone: res.phone,
+          guestPhoneMasked: _maskPhone(res.phone),
+          isGuestFlag: true,
           status: MemberStatus.active,
           role: MemberRole.member,
           clearLeftAt: true,
@@ -629,15 +1076,28 @@ class LocalGroupRepository implements GroupRepository {
         added = GroupMember(
           id: _db.newId('gm'),
           groupId: groupId,
-          userId: targetUser.id,
-          displayNameSnapshot: targetUser.name,
+          userId: null,
+          guestUserId: guest.id,
+          guestPhone: res.phone,
+          guestPhoneMasked: _maskPhone(res.phone),
+          isGuestFlag: true,
+          displayNameSnapshot: guest.defaultName,
           role: MemberRole.member,
           status: MemberStatus.active,
           joinedAt: now,
-          addedByUserId: access.member.userId,
+          addedByUserId: actor.id,
         );
         _db.groupMembers.add(added);
       }
+
+      _upsertUserContactAliasLocal(
+        ownerUserId: actor.id,
+        targetPhone: res.phone,
+        targetGuestId: guest.id,
+        targetUserId: null,
+        customName: res.customName,
+        now: now,
+      );
 
       _touchGroup(groupId, now);
       _appendActivity(
@@ -646,10 +1106,70 @@ class LocalGroupRepository implements GroupRepository {
         action: GroupActivityAction.memberAdded,
         entityType: 'member',
         entityId: added.id,
-        summary: '${access.member.displayName} added ${targetUser.name}',
+        summary: '${access.member.displayName} added ${added.displayNameSnapshot} (guest)',
         now: now,
       );
-      return added;
+      return _db.mapMemberForViewer(added, actor.id);
+    });
+  }
+
+  @override
+  Future<GroupMember> updateMemberContactName({
+    required String groupId,
+    required String memberId,
+    required String name,
+  }) async {
+    _db.requireActiveGroupMember(
+      groupId,
+      requireNotArchived: true,
+    );
+    final actor = _db.requireUser();
+    final cleanName = name.trim();
+    if (cleanName.length > 50) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Custom name must be at most 50 characters.',
+        field: 'name',
+      );
+    }
+
+    return _db.runTransaction(() {
+      final target = _db.groupMembers.firstWhere(
+        (m) => m.id == memberId && m.groupId == groupId && m.isActive,
+        orElse: () => throw AppException(AppErrorCode.notFound, 'Member not found.'),
+      );
+      if (target.userId == actor.id) {
+        throw AppException(
+          AppErrorCode.badRequest,
+          'Update your own profile name in Account Settings instead.',
+        );
+      }
+      String? targetPhone = target.guestPhone;
+      if (targetPhone == null && target.userId != null) {
+        final regUser = _db.users.cast<UserProfile?>().firstWhere(
+              (u) => u != null && !u.isDeleted && u.id == target.userId,
+              orElse: () => null,
+            );
+        targetPhone = regUser?.phone != null
+            ? PhoneUtils.tryNormalize(regUser!.phone!)
+            : null;
+      }
+      if (target.userId == null && target.guestUserId == null && targetPhone == null) {
+        throw AppException(
+          AppErrorCode.badRequest,
+          'Custom contact names require a phone-backed or registered member.',
+        );
+      }
+
+      _upsertUserContactAliasLocal(
+        ownerUserId: actor.id,
+        targetPhone: targetPhone,
+        targetGuestId: target.guestUserId,
+        targetUserId: target.userId,
+        customName: cleanName,
+        now: DateTime.now().toUtc(),
+      );
+      return _db.mapMemberForViewer(target, actor.id);
     });
   }
 
@@ -870,23 +1390,28 @@ class LocalGroupRepository implements GroupRepository {
 
   @override
   Future<void> leaveGroup(String groupId) async {
-    final access = _db.requireActiveGroupMember(groupId);
-    _requireMultiPersonGroup(access.group);
+    final access = _db.requireActiveGroupMember(groupId, allowDeleted: true);
+    final isDeleted = access.group.isDeleted;
     if (access.member.role == MemberRole.owner) {
       throw AppException(
         AppErrorCode.forbidden,
-        'Transfer ownership to another active member before leaving this group.',
+        isDeleted
+            ? 'Owners cannot leave a deleted group.'
+            : 'Transfer ownership to another active member before leaving this group.',
       );
     }
 
     await _db.runTransaction(() {
-      final detail = getGroupDetail(groupId);
-      final myBal = detail.balances.byMemberId(access.member.id);
-      if ((myBal?.netPaise ?? 0) != 0) {
-        throw AppException(
-          AppErrorCode.memberHasBalance,
-          'Settle your balance (${Money.formatInr(myBal!.netPaise)}) to ₹0.00 before leaving.',
-        );
+      if (!isDeleted) {
+        _requireMultiPersonGroup(access.group);
+        final detail = getGroupDetail(groupId);
+        final myBal = detail.balances.byMemberId(access.member.id);
+        if ((myBal?.netPaise ?? 0) != 0) {
+          throw AppException(
+            AppErrorCode.memberHasBalance,
+            'Settle your balance (${Money.formatInr(myBal!.netPaise)}) to ₹0.00 before leaving.',
+          );
+        }
       }
 
       final now = DateTime.now().toUtc();
@@ -895,15 +1420,17 @@ class LocalGroupRepository implements GroupRepository {
         status: MemberStatus.left,
         leftAt: now,
       );
-      _appendActivity(
-        groupId: groupId,
-        actorMemberId: access.member.id,
-        action: GroupActivityAction.memberLeft,
-        entityType: 'member',
-        entityId: access.member.id,
-        summary: '${access.member.displayName} left the group',
-        now: now,
-      );
+      if (!isDeleted) {
+        _appendActivity(
+          groupId: groupId,
+          actorMemberId: access.member.id,
+          action: GroupActivityAction.memberLeft,
+          entityType: 'member',
+          entityId: access.member.id,
+          summary: '${access.member.displayName} left the group',
+          now: now,
+        );
+      }
     });
   }
 
@@ -1456,12 +1983,10 @@ class LocalGroupRepository implements GroupRepository {
       );
       final isOneToOne = access.group.isDirect || activeMembers.length == 2;
 
-      if (!isOneToOne &&
-          access.member.role == MemberRole.member &&
-          existing.createdById != access.member.id) {
+      if (existing.createdById != access.member.id) {
         throw AppException(
           AppErrorCode.forbidden,
-          'You can only edit expenses you created.',
+          'You can only edit the expense you added.',
         );
       }
 
@@ -2257,6 +2782,12 @@ class LocalGroupRepository implements GroupRepository {
         orElse: () => throw AppException(AppErrorCode.notFound, 'Member not found.'),
       );
       if (target.userId == null) {
+        if (target.isGuest) {
+          throw AppException(
+            AppErrorCode.badRequest,
+            '${target.displayName} is a guest member who hasn\'t joined Hisaab yet. Share an invite link so they can sign up with their mobile number and receive reminders.',
+          );
+        }
         throw AppException(
           AppErrorCode.badRequest,
           '${target.displayName} is a name-only member without an account yet. Invite them to send reminders.',

@@ -9,11 +9,49 @@ class FoundUserSummary {
     required this.id,
     required this.name,
     this.isSelf = false,
+    this.savedContactName,
   });
 
   final String id;
   final String name;
   final bool isSelf;
+  final String? savedContactName;
+}
+
+class FoundGuestSummary {
+  const FoundGuestSummary({
+    required this.id,
+    required this.defaultName,
+    required this.phoneMasked,
+  });
+
+  final String id;
+  final String defaultName;
+  final String phoneMasked;
+}
+
+class PhoneLookupResult {
+  const PhoneLookupResult({
+    this.user,
+    this.guest,
+    this.savedContactName,
+  });
+
+  final FoundUserSummary? user;
+  final FoundGuestSummary? guest;
+  final String? savedContactName;
+
+  bool get isFound => user != null || guest != null;
+}
+
+class GuestMemberInput {
+  const GuestMemberInput({
+    required this.name,
+    required this.phone,
+  });
+
+  final String name;
+  final String phone;
 }
 
 class AuthResult {
@@ -147,6 +185,15 @@ class GroupDetailData {
 
   int get activeMemberCount => members.where((m) => m.isActive).length;
   bool get isOneToOne => group.isDirect || activeMemberCount == 2;
+
+  List<Settlement> get pendingRequestsForCaller => settlements
+      .where(
+        (s) =>
+            s.isPending &&
+            s.toMemberId == callerMember.id &&
+            s.effectiveRequestedByMemberId != callerMember.id,
+      )
+      .toList();
 
   String get displayTitle =>
       group.isDirect ? (peerMember?.displayName ?? group.name) : group.name;
@@ -457,14 +504,29 @@ abstract interface class GroupRepository {
     String? startsOn,
     String? endsOn,
     List<String> memberUserIds = const [],
+    List<GuestMemberInput> guestMembers = const [],
     List<String> placeholderMemberNames = const [],
   });
 
   Future<FoundUserSummary?> searchUserByPhone(String rawPhone);
+  Future<PhoneLookupResult> lookupPhoneParticipant(String rawPhone);
 
   Future<GroupMember> addRegisteredMember({
     required String groupId,
     required String userId,
+    String? customName,
+  });
+
+  Future<GroupMember> addGuestMember({
+    required String groupId,
+    required String name,
+    required String phone,
+  });
+
+  Future<GroupMember> updateMemberContactName({
+    required String groupId,
+    required String memberId,
+    required String name,
   });
 
   Future<Group> updateGroup({

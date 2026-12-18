@@ -417,6 +417,23 @@ class _GroupExpenseFormScreenState
   Widget build(BuildContext context) {
     ref.watch(dataRevisionProvider);
     final detail = ref.watch(groupRepoProvider).getGroupDetail(widget.groupId);
+    if (widget.isEdit) {
+      final exp = ref
+          .read(groupRepoProvider)
+          .getExpenseDetail(widget.groupId, widget.expenseId!);
+      if (exp.createdById != detail.callerMember.id) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Edit expense')),
+          body: Padding(
+            padding: const EdgeInsets.all(20),
+            child: ErrorRetryCard(
+              message: 'Only the member who added this expense can edit it.',
+              onRetry: () => context.go('/groups/${widget.groupId}'),
+            ),
+          ),
+        );
+      }
+    }
     final categories = ref
         .watch(personalRepoProvider)
         .listCategories(kind: TransactionKind.expense);

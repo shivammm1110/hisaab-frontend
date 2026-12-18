@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import '../domain/errors.dart';
 import '../domain/models.dart';
 import '../domain/password_policy.dart';
+import '../domain/phone.dart';
 import 'seed_data.dart';
 
 class LocalHisaabDatabase {
@@ -28,6 +29,8 @@ class LocalHisaabDatabase {
   List<Loan> loans = [];
   List<LoanPayment> loanPayments = [];
   List<Group> groups = [];
+  List<GuestUser> guestUsers = [];
+  List<UserContact> userContacts = [];
   List<GroupMember> groupMembers = [];
   List<GroupInvite> groupInvites = [];
   List<Expense> expenses = [];
@@ -102,15 +105,17 @@ class LocalHisaabDatabase {
   }
 
   /// Resolves an ACTIVE membership for [actorId] in [groupId].
-  /// Returns 404 NOT_FOUND for non-members so group existence is never leaked (Section D7).
+  /// Returns 404 NOT_FOUND for non-members (or owner after deletion) so
+  /// group existence is never leaked (Section D7).
   ({Group group, GroupMember member}) requireActiveGroupMember(
     String groupId, {
     bool requireNotArchived = false,
+    bool allowDeleted = false,
   }) {
     final actor = requireUser();
     Group? group;
     for (final g in groups) {
-      if (g.id == groupId && !g.isDeleted) {
+      if (g.id == groupId) {
         group = g;
         break;
       }
@@ -132,6 +137,17 @@ class LocalHisaabDatabase {
       throw AppException(AppErrorCode.notFound, 'Group not found.');
     }
 
+    final isDeleted = group.isDeleted;
+    if (isDeleted && membership.role == MemberRole.owner) {
+      throw AppException(AppErrorCode.notFound, 'Group not found.');
+    }
+    if (isDeleted && !allowDeleted) {
+      throw AppException(
+        AppErrorCode.groupDeleted,
+        'This group was deleted by its owner and is now read-only.',
+      );
+    }
+
     if (requireNotArchived && group.isArchived) {
       throw AppException(
         AppErrorCode.groupArchived,
@@ -140,6 +156,184 @@ class LocalHisaabDatabase {
     }
 
     return (group: group, member: membership);
+  }
+
+  String? resolveCustomContactName(String ownerUserId, GroupMember member) {
+    if (member.userId == ownerUserId) return null;
+    for (final c in userContacts) {
+      if (c.ownerUserId != ownerUserId) continue;
+      final clean = c.customName.trim();
+      if (clean.isEmpty) continue;
+      if (member.userId != null && c.targetUserId == member.userId) {
+        return clean;
+      }
+      if (member.guestUserId != null && c.targetGuestId == member.guestUserId) {
+        return clean;
+      }
+      if (member.guestPhone != null && c.targetPhone == member.guestPhone) {
+        return clean;
+      }
+    }
+    return null;
+  }
+
+  GroupMember mapMemberForViewer(GroupMember member, String actorUserId) {
+    final alias = resolveCustomContactName(actorUserId, member);
+    if (alias == null) return member;
+    return member.copyWith(customDisplayName: alias, hasCustomName: true);
+  }
+
+  /// Atomically and idempotently links verified user accounts to all matching
+  /// local guest identities, memberships, and settlements by normalized phone.
+  void linkVerifiedUserAccountLocal(String userId) {
+    final user = users.cast<UserProfile?>().firstWhere(
+          (u) => u != null && u.id == userId && !u.isDeleted && u.emailVerified,
+          orElse: () => null,
+        );
+    if (user == null || user.phone == null || user.phone!.trim().isEmpty) {
+      return;
+    }
+    final normalizedPhone = PhoneUtils.tryNormalize(user.phone!);
+    if (normalizedPhone == null) return;
+
+    final now = DateTime.now().toUtc();
+    String? guestId;
+    for (var i = 0; i < guestUsers.length; i++) {
+      final gu = guestUsers[i];
+      if (gu.phone == normalizedPhone) {
+        guestId = gu.id;
+        if (gu.linkedUserId == null) {
+          guestUsers[i] = gu.copyWith(
+            linkedUserId: user.id,
+            linkedAt: now,
+            updatedAt: now,
+          );
+        }
+        break;
+      }
+    }
+
+    for (var i = 0; i < userContacts.length; i++) {
+      final c = userContacts[i];
+      if (c.ownerUserId == user.id || c.targetUserId == user.id) continue;
+      final matchesPhone = c.targetPhone == normalizedPhone;
+      final matchesGuest = guestId != null && c.targetGuestId == guestId;
+      if (matchesPhone || matchesGuest) {
+        userContacts[i] = c.copyWith(
+          targetUserId: user.id,
+          updatedAt: now,
+        );
+      }
+    }
+
+    final linkedMemberIds = <String>{};
+    final linkedActiveGroupIds = <String>[];
+    final toRemoveMemberIds = <String>{};
+
+    for (var i = 0; i < groupMembers.length; i++) {
+      final gm = groupMembers[i];
+      if (gm.userId != null) continue;
+      final matchesPhone = gm.guestPhone == normalizedPhone;
+      final matchesGuest = guestId != null && gm.guestUserId == guestId;
+      if (!matchesPhone && !matchesGuest) continue;
+
+      final existingIdx = groupMembers.indexWhere(
+        (m) => m.groupId == gm.groupId && m.userId == user.id && m.id != gm.id,
+      );
+      if (existingIdx >= 0) {
+        final existing = groupMembers[existingIdx];
+        for (var eIdx = 0; eIdx < expenses.length; eIdx++) {
+          final e = expenses[eIdx];
+          if (e.groupId != gm.groupId) continue;
+          final nextPayers = e.payers
+              .map((p) => p.memberId == gm.id
+                  ? ExpensePayer(memberId: existing.id, paidPaise: p.paidPaise)
+                  : p)
+              .toList();
+          final nextSplits = e.splits
+              .map((s) => s.memberId == gm.id
+                  ? ExpenseSplit(
+                      memberId: existing.id,
+                      owedPaise: s.owedPaise,
+                      percentBp: s.percentBp,
+                      shares: s.shares,
+                    )
+                  : s)
+              .toList();
+          expenses[eIdx] = e.copyWith(
+            payers: nextPayers,
+            splits: nextSplits,
+            updatedById: e.updatedById == gm.id ? existing.id : e.updatedById,
+          );
+        }
+        groupMembers[existingIdx] = existing.copyWith(
+          status: (existing.isActive || gm.isActive)
+              ? MemberStatus.active
+              : existing.status,
+          clearLeftAt: existing.isActive || gm.isActive,
+          displayNameSnapshot: user.name,
+          guestUserId: guestId ?? gm.guestUserId,
+          guestPhone: normalizedPhone,
+        );
+        toRemoveMemberIds.add(gm.id);
+        linkedMemberIds.add(existing.id);
+      } else {
+        groupMembers[i] = gm.copyWith(
+          userId: user.id,
+          guestUserId: guestId ?? gm.guestUserId,
+          guestPhone: normalizedPhone,
+          displayNameSnapshot: user.name,
+        );
+        linkedMemberIds.add(gm.id);
+      }
+
+      final grp = groups.cast<Group?>().firstWhere(
+            (g) => g != null && g.id == gm.groupId && !g.isDeleted,
+            orElse: () => null,
+          );
+      if (grp != null && !linkedActiveGroupIds.contains(grp.id)) {
+        linkedActiveGroupIds.add(grp.id);
+      }
+    }
+
+    if (toRemoveMemberIds.isNotEmpty) {
+      groupMembers.removeWhere((m) => toRemoveMemberIds.contains(m.id));
+    }
+
+    if (linkedMemberIds.isNotEmpty) {
+      for (var sIdx = 0; sIdx < settlements.length; sIdx++) {
+        final s = settlements[sIdx];
+        final isFromLinked = linkedMemberIds.contains(s.fromMemberId);
+        final isToLinked = linkedMemberIds.contains(s.toMemberId);
+        if (isFromLinked || isToLinked) {
+          settlements[sIdx] = s.copyWith(
+            fromUserId: isFromLinked ? user.id : s.fromUserId,
+            toUserId: isToLinked ? user.id : s.toUserId,
+          );
+        }
+      }
+    }
+
+    if (linkedActiveGroupIds.isNotEmpty) {
+      final firstName = groups
+          .firstWhere((g) => g.id == linkedActiveGroupIds.first)
+          .name;
+      notifications.add(
+        NotificationItem(
+          id: newId('ntf'),
+          userId: user.id,
+          type: NotificationType.guestLinked,
+          title: 'Existing guest expenses linked',
+          body:
+              'Linked ${linkedActiveGroupIds.length} ${linkedActiveGroupIds.length == 1 ? 'group' : 'groups'} (including $firstName) to your verified mobile number.',
+          groupId: linkedActiveGroupIds.first,
+          entityType: 'balances',
+          entityId: linkedActiveGroupIds.first,
+          metadata: {'linkedGroupCount': linkedActiveGroupIds.length},
+          createdAt: now,
+        ),
+      );
+    }
   }
 
   /// Ensures demo seed entities exist (idempotent; preserves user edits once seeded).
@@ -284,6 +478,8 @@ class LocalHisaabDatabase {
         'loans': loans.map((e) => e.toJson()).toList(),
         'loanPayments': loanPayments.map((e) => e.toJson()).toList(),
         'groups': groups.map((e) => e.toJson()).toList(),
+        'guestUsers': guestUsers.map((e) => e.toJson()).toList(),
+        'userContacts': userContacts.map((e) => e.toJson()).toList(),
         'groupMembers': groupMembers.map((e) => e.toJson()).toList(),
         'groupInvites': groupInvites.map((e) => e.toJson()).toList(),
         'expenses': expenses.map((e) => e.toJson()).toList(),
@@ -323,6 +519,8 @@ class LocalHisaabDatabase {
     loans = decodeList('loans', Loan.fromJson);
     loanPayments = decodeList('loanPayments', LoanPayment.fromJson);
     groups = decodeList('groups', Group.fromJson);
+    guestUsers = decodeList('guestUsers', GuestUser.fromJson);
+    userContacts = decodeList('userContacts', UserContact.fromJson);
     groupMembers = decodeList('groupMembers', GroupMember.fromJson);
     groupInvites = decodeList('groupInvites', GroupInvite.fromJson);
     expenses = decodeList('expenses', Expense.fromJson);

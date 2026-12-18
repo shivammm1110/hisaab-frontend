@@ -380,6 +380,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Accept'), findsNothing);
       expect(find.text('Reject'), findsNothing);
+      expect(find.byKey(const Key('balances_tab_red_dot')), findsNothing);
       expect(find.text('Confirmation requests for you'), findsNothing);
       expect(find.textContaining('Pending Person B'), findsOneWidget);
 
@@ -406,25 +407,27 @@ void main() {
         findsOneWidget,
       );
 
-      // 2. Sign in as Person B (recipient) -> verify only Accept & Reject initially,
-      //    tapping Reject reveals "Reason for rejection", and rejecting saves reason
+      // 2. Sign in as Person B (recipient) -> check red dot in Balances tab + Accept/Reject with reason
       await ctx.authRepo.login(email: ctx.personBEmail, password: password);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [databaseProvider.overrideWithValue(ctx.db)],
           child: MaterialApp(
             theme: HisaabTheme.light(),
-            home: const NotificationsScreen(),
+            home: GroupBalancesScreen(groupId: ctx.groupId),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Accept'), findsOneWidget);
-      expect(find.text('Reject'), findsOneWidget);
+      // Red dot stays visible on Balances tab while pending and shows request in Balances
+      expect(find.byKey(const Key('balances_tab_red_dot')), findsOneWidget);
+      expect(find.text('Confirmation requests for you'), findsOneWidget);
+      expect(find.text('Accept'), findsWidgets);
+      expect(find.text('Reject'), findsWidgets);
       expect(find.text('Reason for rejection'), findsNothing);
 
-      await tester.tap(find.text('Reject'));
+      await tester.tap(find.text('Reject').first);
       await tester.pumpAndSettle();
       expect(find.text('Reason for rejection'), findsOneWidget);
 
@@ -432,9 +435,11 @@ void main() {
         find.byType(TextField).first,
         'UPI ID did not match',
       );
-      await tester.tap(find.text('Confirm reject'));
+      await tester.tap(find.text('Confirm reject').first);
       await tester.pumpAndSettle();
 
+      // Red dot disappears as soon as receiver rejects
+      expect(find.byKey(const Key('balances_tab_red_dot')), findsNothing);
       final rejectedStl = ctx.groupRepo.getGroupDetail(ctx.groupId).settlements.first;
       expect(rejectedStl.status, SettlementStatus.rejected);
       expect(rejectedStl.rejectionReason, 'UPI ID did not match');
@@ -463,7 +468,7 @@ void main() {
         idempotencyKey: 'widget-stl-2',
       );
 
-      // Person B accepts the second settlement request via "Accept"
+      // Person B sees Accept/Reject on NotificationsScreen AND red dot on Balances tab -> Accept clears it
       await ctx.authRepo.login(email: ctx.personBEmail, password: password);
       await tester.pumpWidget(
         ProviderScope(
@@ -475,12 +480,25 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-
       expect(find.text('Accept'), findsOneWidget);
       expect(find.text('Reject'), findsOneWidget);
-      await tester.tap(find.text('Accept'));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [databaseProvider.overrideWithValue(ctx.db)],
+          child: MaterialApp(
+            theme: HisaabTheme.light(),
+            home: GroupBalancesScreen(groupId: ctx.groupId),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
+      expect(find.byKey(const Key('balances_tab_red_dot')), findsOneWidget);
+      await tester.tap(find.text('Accept').first);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('balances_tab_red_dot')), findsNothing);
       expect(find.text('Accept'), findsNothing);
       expect(ctx.groupRepo.getGroupDetail(ctx.groupId).balances.outstandingPaise, 0);
 

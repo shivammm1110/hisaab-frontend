@@ -5,6 +5,7 @@ import 'package:hisaab/data/local_group_repository.dart';
 import 'package:hisaab/data/local_loan_repository.dart';
 import 'package:hisaab/data/local_notification_repository.dart';
 import 'package:hisaab/data/local_personal_repository.dart';
+import 'package:hisaab/data/repositories.dart';
 import 'package:hisaab/data/seed_data.dart';
 import 'package:hisaab/domain/errors.dart';
 import 'package:hisaab/domain/models.dart';
@@ -62,11 +63,44 @@ void main() {
       expect(e1.id, e2.id);
     });
 
-    test('Optimistic version conflict rejects stale expense edits', () async {
+    test('Optimistic version conflict rejects stale expense edits and restricts edits to creator', () async {
       final db = LocalHisaabDatabase.inMemory(seedDemo: true);
       final groupRepo = LocalGroupRepository(db);
       final detail = groupRepo.getGroupDetail('grp_goa');
-      final exp = detail.expenses.first;
+      final exp = detail.expenses.firstWhere(
+        (e) => e.createdById == detail.callerMember.id,
+      );
+      final otherExp = detail.expenses.firstWhere(
+        (e) => e.createdById != detail.callerMember.id,
+      );
+
+      // Even Owner cannot edit an expense created by another member
+      expect(
+        () => groupRepo.updateExpense(
+          groupId: 'grp_goa',
+          expenseId: otherExp.id,
+          expectedVersion: otherExp.version,
+          title: 'Unauthorized edit by owner',
+          totalPaise: otherExp.totalPaise,
+          splitType: otherExp.splitType,
+          categoryId: otherExp.categoryId,
+          expenseDate: otherExp.expenseDate,
+          payers: otherExp.payers,
+          splitInputs: otherExp.splits
+              .map(
+                (s) => SplitParticipantInput(
+                  memberId: s.memberId,
+                  exactPaise: s.owedPaise,
+                  percentBp: s.percentBp,
+                  shares: s.shares,
+                ),
+              )
+              .toList(),
+        ),
+        throwsA(
+          isA<AppException>().having((e) => e.code, 'code', AppErrorCode.forbidden),
+        ),
+      );
 
       await groupRepo.updateExpense(
         groupId: 'grp_goa',
@@ -708,5 +742,328 @@ void main() {
         ),
       );
     });
+
+    test(
+      'Group & 1-to-1 owner delete makes group read-only for members and supports leave without disturbing history',
+      () async {
+        final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+        final authRepo = LocalAuthRepository(db);
+        final groupRepo = LocalGroupRepository(db);
+        const pw = 'StrongPassword#2026';
+
+        final ownerReg = await authRepo.register(
+          name: 'Shivam Owner',
+          email: 'shivam.ownerdel@example.com',
+          password: pw,
+          phone: '9666660001',
+        );
+        await authRepo.verifyEmail(
+          email: 'shivam.ownerdel@example.com',
+          code: ownerReg.simulatedOtpCode!,
+        );
+        final ownerId = authRepo.currentUser!.id;
+
+        final mem1Reg = await authRepo.register(
+          name: 'Amit Member',
+          email: 'amit.memdel@example.com',
+          password: pw,
+          phone: '9666660002',
+        );
+        await authRepo.verifyEmail(
+          email: 'amit.memdel@example.com',
+          code: mem1Reg.simulatedOtpCode!,
+        );
+        final mem1Id = authRepo.currentUser!.id;
+
+        final mem2Reg = await authRepo.register(
+          name: 'Neha Member',
+          email: 'neha.memdel@example.com',
+          password: pw,
+          phone: '9666660003',
+        );
+        await authRepo.verifyEmail(
+          email: 'neha.memdel@example.com',
+          code: mem2Reg.simulatedOtpCode!,
+        );
+        final mem2Id = authRepo.currentUser!.id;
+
+        await authRepo.login(
+          email: 'shivam.ownerdel@example.com',
+          password: pw,
+        );
+        final grp = await groupRepo.createGroup(
+          name: 'Read Only Trip',
+          type: GroupType.trip,
+          emoji: '🏝️',
+          memberUserIds: [mem1Id, mem2Id],
+        );
+        final detail = groupRepo.getGroupDetail(grp.id);
+        final ownerMem = detail.members.firstWhere((m) => m.userId == ownerId);
+        final m1Mem = detail.members.firstWhere((m) => m.userId == mem1Id);
+        final m2Mem = detail.members.firstWhere((m) => m.userId == mem2Id);
+
+        final exp = await groupRepo.createExpense(
+          groupId: grp.id,
+          title: 'Hotel',
+          totalPaise: 300000,
+          splitType: SplitType.equal,
+          categoryId: 'cat_travel',
+          expenseDate: '2026-12-17',
+          payers: [ExpensePayer(memberId: ownerMem.id, paidPaise: 300000)],
+          splitInputs: [
+            SplitParticipantInput(memberId: ownerMem.id),
+            SplitParticipantInput(memberId: m1Mem.id),
+            SplitParticipantInput(memberId: m2Mem.id),
+          ],
+          idempotencyKey: 'del-ro-exp-1',
+        );
+
+        // Non-owner cannot delete
+        await authRepo.login(email: 'amit.memdel@example.com', password: pw);
+        await expectLater(
+          () => groupRepo.deleteGroup(grp.id),
+          throwsA(
+            isA<AppException>()
+                .having((e) => e.code, 'code', AppErrorCode.forbidden),
+          ),
+        );
+
+        // Owner deletes group
+        await authRepo.login(
+          email: 'shivam.ownerdel@example.com',
+          password: pw,
+        );
+        await groupRepo.deleteGroup(grp.id);
+        expect(groupRepo.listGroups(), isEmpty);
+
+        // Non-owner sees read-only deleted state + history, and mutations throw groupDeleted
+        await authRepo.login(email: 'amit.memdel@example.com', password: pw);
+        final visibleItems = groupRepo.listGroups();
+        expect(visibleItems, hasLength(1));
+        expect(visibleItems.first.group.status, GroupStatus.deleted);
+        expect(visibleItems.first.group.deletedByName, 'Shivam Owner');
+        expect(groupRepo.listGroups(status: GroupStatus.active), isEmpty);
+
+        final deletedDetail = groupRepo.getGroupDetail(grp.id);
+        expect(deletedDetail.expenses.single.id, exp.id);
+
+        await expectLater(
+          () => groupRepo.createExpense(
+            groupId: grp.id,
+            title: 'Blocked',
+            totalPaise: 10000,
+            splitType: SplitType.equal,
+            categoryId: 'cat_food',
+            expenseDate: '2026-12-17',
+            payers: [ExpensePayer(memberId: m1Mem.id, paidPaise: 10000)],
+            splitInputs: [
+              SplitParticipantInput(memberId: m1Mem.id),
+              SplitParticipantInput(memberId: m2Mem.id),
+            ],
+            idempotencyKey: 'del-ro-exp-2',
+          ),
+          throwsA(
+            isA<AppException>()
+                .having((e) => e.code, 'code', AppErrorCode.groupDeleted),
+          ),
+        );
+        await expectLater(
+          () => groupRepo.addPlaceholderMember(groupId: grp.id, name: 'Ghost'),
+          throwsA(
+            isA<AppException>()
+                .having((e) => e.code, 'code', AppErrorCode.groupDeleted),
+          ),
+        );
+
+        // Leave deleted group succeeds despite non-zero balance, while Neha still keeps her history
+        await groupRepo.leaveGroup(grp.id);
+        expect(groupRepo.listGroups(), isEmpty);
+
+        await authRepo.login(email: 'neha.memdel@example.com', password: pw);
+        expect(groupRepo.listGroups(), hasLength(1));
+        expect(groupRepo.getGroupDetail(grp.id).expenses.single.totalPaise, 300000);
+
+        // 1-to-1 deletion follows same rules
+        await authRepo.login(
+          email: 'shivam.ownerdel@example.com',
+          password: pw,
+        );
+        final direct = await groupRepo.createGroup(
+          kind: GroupKind.direct,
+          name: '',
+          type: GroupType.friends,
+          emoji: '💬',
+          memberUserIds: [mem1Id],
+        );
+        await authRepo.login(email: 'amit.memdel@example.com', password: pw);
+        await expectLater(
+          () => groupRepo.deleteGroup(direct.id),
+          throwsA(
+            isA<AppException>()
+                .having((e) => e.code, 'code', AppErrorCode.forbidden),
+          ),
+        );
+        await authRepo.login(
+          email: 'shivam.ownerdel@example.com',
+          password: pw,
+        );
+        await groupRepo.deleteGroup(direct.id);
+        await authRepo.login(email: 'amit.memdel@example.com', password: pw);
+        expect(groupRepo.getGroupDetail(direct.id).group.isDeleted, isTrue);
+        await groupRepo.leaveGroup(direct.id);
+        expect(groupRepo.listGroups().where((g) => g.group.id == direct.id), isEmpty);
+      },
+    );
+
+    test(
+      'Guest members support user-specific custom names, zero duplicate GuestUser rows, and OTP-only account linking',
+      () async {
+        final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+        final authRepo = LocalAuthRepository(db);
+        final groupRepo = LocalGroupRepository(db);
+        const pw = 'StrongPassword#2026';
+
+        final shivamReg = await authRepo.register(
+          name: 'Shivam',
+          email: 'shivam.g@example.com',
+          password: pw,
+          phone: '9777770001',
+        );
+        await authRepo.verifyEmail(
+          email: 'shivam.g@example.com',
+          code: shivamReg.simulatedOtpCode!,
+        );
+
+        final amitReg = await authRepo.register(
+          name: 'Amit',
+          email: 'amit.g@example.com',
+          password: pw,
+          phone: '9777770002',
+        );
+        await authRepo.verifyEmail(
+          email: 'amit.g@example.com',
+          code: amitReg.simulatedOtpCode!,
+        );
+        final amitId = authRepo.currentUser!.id;
+
+        await authRepo.login(email: 'shivam.g@example.com', password: pw);
+        const rahulPhone = '9777770099';
+        final grp = await groupRepo.createGroup(
+          name: 'Guest Split Group',
+          type: GroupType.home,
+          emoji: '🏡',
+          memberUserIds: [amitId],
+          guestMembers: const [
+            GuestMemberInput(name: 'Rahul Office', phone: rahulPhone),
+          ],
+        );
+        var detail = groupRepo.getGroupDetail(grp.id);
+        final shivamMem = detail.members.firstWhere((m) => m.displayName == 'Shivam');
+        final amitMem = detail.members.firstWhere((m) => m.userId == amitId);
+        final rahulGuestMem = detail.members.firstWhere((m) => m.isGuest);
+        expect(rahulGuestMem.displayName, 'Rahul Office');
+
+        // Amit sets his own user-specific custom name and creates a direct split using the same phone
+        await authRepo.login(email: 'amit.g@example.com', password: pw);
+        final renamed = await groupRepo.updateMemberContactName(
+          groupId: grp.id,
+          memberId: rahulGuestMem.id,
+          name: 'Rahul Friend',
+        );
+        expect(renamed.displayName, 'Rahul Friend');
+        final direct = await groupRepo.createGroup(
+          kind: GroupKind.direct,
+          name: '',
+          type: GroupType.friends,
+          emoji: '💬',
+          guestMembers: const [
+            GuestMemberInput(name: 'Rahul Friend', phone: rahulPhone),
+          ],
+        );
+        expect(db.guestUsers.where((g) => g.phone == '+91$rahulPhone'), hasLength(1));
+
+        // Shivam still sees Rahul Office
+        await authRepo.login(email: 'shivam.g@example.com', password: pw);
+        expect(
+          groupRepo
+              .getGroupDetail(grp.id)
+              .members
+              .firstWhere((m) => m.id == rahulGuestMem.id)
+              .displayName,
+          'Rahul Office',
+        );
+
+        // Add ₹3,000 equal expense -> Rahul owes ₹1,000
+        await groupRepo.createExpense(
+          groupId: grp.id,
+          title: 'Electricity',
+          totalPaise: 300000,
+          splitType: SplitType.equal,
+          categoryId: 'cat_bills',
+          expenseDate: '2026-12-17',
+          payers: [ExpensePayer(memberId: shivamMem.id, paidPaise: 300000)],
+          splitInputs: [
+            SplitParticipantInput(memberId: shivamMem.id),
+            SplitParticipantInput(memberId: amitMem.id),
+            SplitParticipantInput(memberId: rahulGuestMem.id),
+          ],
+          idempotencyKey: 'guest-local-exp-1',
+        );
+
+        // Unverified signup MUST NOT link guest account
+        final rahulReg = await authRepo.register(
+          name: 'Rahul Sharma',
+          email: 'rahul.sharma@example.com',
+          password: pw,
+          phone: rahulPhone,
+        );
+        expect(db.guestUsers.single.linkedUserId, isNull);
+
+        // OTP verification links guest -> Rahul automatically & idempotently
+        await authRepo.verifyEmail(
+          email: 'rahul.sharma@example.com',
+          code: rahulReg.simulatedOtpCode!,
+        );
+        final rahulId = authRepo.currentUser!.id;
+        expect(db.guestUsers.single.linkedUserId, rahulId);
+        db.linkVerifiedUserAccountLocal(rahulId);
+        expect(
+          db.groupMembers.where((m) => m.groupId == grp.id && m.userId == rahulId),
+          hasLength(1),
+        );
+
+        final rahulGroups = groupRepo.listGroups();
+        expect(rahulGroups.map((g) => g.group.id), containsAll([grp.id, direct.id]));
+        final rahulDetail = groupRepo.getGroupDetail(grp.id);
+        expect(
+          rahulDetail.members.firstWhere((m) => m.userId == rahulId).displayName,
+          'Rahul Sharma',
+        );
+        expect(
+          rahulDetail.balances.byMemberId(rahulGuestMem.id)?.netPaise,
+          -100000,
+        );
+
+        // Shivam & Amit keep their separate custom contact names after linking
+        await authRepo.login(email: 'shivam.g@example.com', password: pw);
+        expect(
+          groupRepo
+              .getGroupDetail(grp.id)
+              .members
+              .firstWhere((m) => m.userId == rahulId)
+              .displayName,
+          'Rahul Office',
+        );
+        await authRepo.login(email: 'amit.g@example.com', password: pw);
+        expect(
+          groupRepo
+              .getGroupDetail(grp.id)
+              .members
+              .firstWhere((m) => m.userId == rahulId)
+              .displayName,
+          'Rahul Friend',
+        );
+      },
+    );
   });
 }

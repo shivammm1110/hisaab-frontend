@@ -201,6 +201,7 @@ class LocalAuthRepository implements AuthRepository {
       );
       _db.users[userIdx] = verifiedUser;
       _db.otpChallenges.removeAt(challengeIdx);
+      _db.linkVerifiedUserAccountLocal(verifiedUser.id);
 
       _createSession(verifiedUser.id, now);
       return AuthResult(user: verifiedUser);

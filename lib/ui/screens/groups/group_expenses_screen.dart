@@ -43,7 +43,9 @@ class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
       floatingActionButton: Builder(
         builder: (ctx) {
           final detail = ref.read(groupRepoProvider).getGroupDetail(widget.groupId);
-          if (detail.group.isArchived) return const SizedBox.shrink();
+          if (detail.group.isArchived || detail.group.isDeleted) {
+            return const SizedBox.shrink();
+          }
           return FloatingActionButton.extended(
             onPressed: () =>
                 context.push('/groups/${widget.groupId}/expenses/new'),
@@ -151,13 +153,17 @@ class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
                 title: detail.group.isDirect
                     ? 'No 1-to-1 expenses yet'
                     : 'No group expenses yet',
-                subtitle: detail.group.isArchived
-                    ? 'This split is archived.'
-                    : detail.group.isDirect
-                        ? 'Add an expense to split it with ${detail.displayTitle}.'
-                        : 'Add an expense to split it among members.',
-                actionLabel: detail.group.isArchived ? null : 'Add expense',
-                onAction: detail.group.isArchived
+                subtitle: detail.group.isDeleted
+                    ? 'Deleted by ${detail.group.deletedByName ?? 'owner'} · read-only.'
+                    : detail.group.isArchived
+                        ? 'This split is archived.'
+                        : detail.group.isDirect
+                            ? 'Add an expense to split it with ${detail.displayTitle}.'
+                            : 'Add an expense to split it among members.',
+                actionLabel: (detail.group.isArchived || detail.group.isDeleted)
+                    ? null
+                    : 'Add expense',
+                onAction: (detail.group.isArchived || detail.group.isDeleted)
                     ? null
                     : () => context.push('/groups/${widget.groupId}/expenses/new'),
               )
@@ -343,50 +349,113 @@ class _GroupExpenseRow extends StatelessWidget {
         impactColor = ext.mutedText;
     }
 
-    return ListTile(
+    final String? lastEditorName = expense.editHistory.isNotEmpty
+        ? expense.editHistory.last.editedByName
+        : (expense.updatedById != null
+            ? (membersById[expense.updatedById]?.displayName ?? 'Member')
+            : null);
+
+    return InkWell(
       onTap: onTap,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      leading: Container(
-        width: 44,
-        height: 44,
-        decoration: BoxDecoration(
-          color: catColor.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Icon(
-          categoryIconData(category?.iconKey ?? 'category'),
-          color: catColor,
-          size: 21,
-        ),
-      ),
-      title: Text(
-        expense.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.titleMedium,
-      ),
-      subtitle: Text(
-        '$payerSummary · ${expense.splitType.label}${expense.editCount > 0 ? ' · Edited ${expense.editCount}×' : ''}',
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Text(
-            Money.formatInr(expense.totalPaise),
-            style: tabularStyle(Theme.of(context).textTheme.titleMedium),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            impactLabel,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: impactColor,
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: catColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(
+                categoryIconData(category?.iconKey ?? 'category'),
+                color: catColor,
+                size: 21,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          expense.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        Money.formatInr(expense.totalPaise),
+                        style: tabularStyle(
+                          Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '$payerSummary · ${expense.splitType.label}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          impactLabel,
+                          textAlign: TextAlign.end,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: impactColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (expense.editCount > 0) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        PillBadge(
+                          label: expense.editCount > 1
+                              ? 'Edited ${expense.editCount}×'
+                              : 'Edited',
+                          icon: Icons.edit_rounded,
+                          backgroundColor: ext.warningSurface,
+                          textColor: ext.warningColor,
+                        ),
+                        if (lastEditorName != null)
+                          Text(
+                            'Last edited by $lastEditorName',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: ext.warningColor,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

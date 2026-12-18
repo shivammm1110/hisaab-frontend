@@ -11,6 +11,7 @@ import 'package:hisaab/data/api_personal_repository.dart';
 import 'package:hisaab/data/api_report_repository.dart';
 import 'package:hisaab/data/local_api_cache.dart';
 import 'package:hisaab/data/local_database.dart';
+import 'package:hisaab/data/repositories.dart';
 import 'package:hisaab/domain/errors.dart';
 import 'package:hisaab/domain/models.dart';
 import 'package:hisaab/domain/phone.dart';
@@ -1928,6 +1929,263 @@ APP_ENV=staging
       expect(hydrated.expenses.first.editHistory.first.editedByName, 'Ananya Sharma');
       expect(hydrated.expenses.first.editHistory.first.changes.first.toValue, 'Movie tickets & snacks');
       expect(hydrated.settlements.first.rejectionReason, 'Wrong screenshot');
+    });
+
+    test('supports guest lookup, guest creation, custom contact rename & GROUP_DELETED 410 decoding', () async {
+      SharedPreferences.setMockInitialValues({
+        'hisaab_api_cookies_v1': jsonEncode({
+          'better-auth.session_token': 'gst_tok',
+        }),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalApiCache(prefs);
+      Map<String, dynamic>? capturedCreateBody;
+      Map<String, dynamic>? capturedRenameBody;
+
+      final mockHttp = MockClient((req) async {
+        final path = req.url.path;
+        if (path == '/api/v1/me') {
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'id': 'usr_shivam',
+                'name': 'Shivam Verma',
+                'email': 'shivam@example.com',
+                'phone': '+919810000001',
+                'emailVerified': true,
+                'timezone': 'Asia/Kolkata',
+                'theme': 'light',
+                'currency': 'INR',
+                'createdAt': '2026-12-10T00:00:00.000Z',
+                'updatedAt': '2026-12-10T00:00:00.000Z',
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (path == '/api/v1/users/search') {
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'found': false,
+                'isSelf': false,
+                'user': null,
+                'guest': {
+                  'id': 'gst_1',
+                  'defaultName': 'Rahul Sharma',
+                  'phoneMasked': '98••••55',
+                },
+                'savedContactName': 'Rahul Office',
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (path == '/api/v1/groups' && req.method == 'POST') {
+          capturedCreateBody =
+              jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'group': {
+                  'id': 'grp_gst_1',
+                  'kind': 'group',
+                  'name': 'Office Trip',
+                  'type': 'trip',
+                  'emoji': '✈️',
+                  'description': '',
+                  'currency': 'INR',
+                  'status': 'active',
+                  'createdById': 'usr_shivam',
+                  'createdAt': '2026-12-14T10:00:00.000Z',
+                  'updatedAt': '2026-12-14T10:00:00.000Z',
+                  'deletedAt': null,
+                  'deletedByName': null,
+                },
+              },
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (path == '/api/v1/groups/grp_gst_1/sync') {
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'group': {
+                  'id': 'grp_gst_1',
+                  'kind': 'group',
+                  'name': 'Office Trip',
+                  'type': 'trip',
+                  'emoji': '✈️',
+                  'description': '',
+                  'currency': 'INR',
+                  'status': 'deleted',
+                  'createdById': 'usr_other',
+                  'createdAt': '2026-12-14T10:00:00.000Z',
+                  'updatedAt': '2026-12-14T11:00:00.000Z',
+                  'deletedAt': '2026-12-14T11:00:00.000Z',
+                  'deletedByName': 'Amit Owner',
+                },
+                'callerMember': {
+                  'id': 'gm_1',
+                  'groupId': 'grp_gst_1',
+                  'userId': 'usr_shivam',
+                  'displayName': 'Shivam Verma',
+                  'role': 'member',
+                  'status': 'active',
+                  'joinedAt': '2026-12-14T10:00:00.000Z',
+                },
+                'members': [
+                  {
+                    'id': 'gm_1',
+                    'groupId': 'grp_gst_1',
+                    'userId': 'usr_shivam',
+                    'displayName': 'Shivam Verma',
+                    'role': 'member',
+                    'status': 'active',
+                    'joinedAt': '2026-12-14T10:00:00.000Z',
+                  },
+                  {
+                    'id': 'gm_2',
+                    'groupId': 'grp_gst_1',
+                    'userId': null,
+                    'isGuest': true,
+                    'guestPhoneMasked': '98••••55',
+                    'hasCustomName': true,
+                    'displayName': 'Rahul Office',
+                    'role': 'member',
+                    'status': 'active',
+                    'joinedAt': '2026-12-14T10:00:01.000Z',
+                  },
+                ],
+                'balances': {
+                  'groupTotalPaise': 0,
+                  'outstandingPaise': 0,
+                  'members': [],
+                  'settlementPlan': [],
+                },
+                'expenses': [],
+                'settlements': [],
+                'invites': [],
+                'activities': [],
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (path == '/api/v1/groups/grp_gst_1/members/gm_2/contact-name' &&
+            req.method == 'PUT') {
+          capturedRenameBody = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'id': 'gm_2',
+                'groupId': 'grp_gst_1',
+                'userId': null,
+                'isGuest': true,
+                'guestPhoneMasked': '98••••55',
+                'hasCustomName': true,
+                'displayName': 'Rahul Desk',
+                'role': 'member',
+                'status': 'active',
+                'joinedAt': '2026-12-14T10:00:01.000Z',
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (path == '/api/v1/groups/grp_gst_1/expenses' &&
+            req.method == 'POST') {
+          return http.Response(
+            jsonEncode({
+              'error': {
+                'code': 'GROUP_DELETED',
+                'message': 'This group was deleted by its owner.',
+              },
+            }),
+            410,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(
+          jsonEncode({'data': const <dynamic>[]}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final client = HisaabApiClient(
+        prefs: prefs,
+        httpClient: mockHttp,
+        initialBaseUrl: 'http://localhost:3000',
+      );
+      final auth = ApiAuthRepository(
+        client: client,
+        shadowDb: LocalHisaabDatabase.inMemory(),
+        cache: cache,
+      );
+      await auth.restoreSession();
+
+      final groupRepo = ApiGroupRepository(
+        client: client,
+        getCurrentUser: () => auth.currentUser,
+        cache: cache,
+      );
+
+      final lookup = await groupRepo.lookupPhoneParticipant('9822334455');
+      expect(lookup.user, isNull);
+      expect(lookup.guest?.defaultName, 'Rahul Sharma');
+      expect(lookup.savedContactName, 'Rahul Office');
+
+      await groupRepo.createGroup(
+        name: 'Office Trip',
+        type: GroupType.trip,
+        emoji: '✈️',
+        guestMembers: const [
+          GuestMemberInput(name: 'Rahul Office', phone: '+919822334455'),
+        ],
+      );
+      expect(capturedCreateBody?['guestMembers'], [
+        {'name': 'Rahul Office', 'phone': '+919822334455'},
+      ]);
+
+      final detail = groupRepo.getGroupDetail('grp_gst_1');
+      expect(detail.group.status, GroupStatus.deleted);
+      expect(detail.group.deletedByName, 'Amit Owner');
+      final guestMem = detail.members.firstWhere((m) => m.isGuest);
+      expect(guestMem.displayName, 'Rahul Office');
+      expect(guestMem.hasCustomName, isTrue);
+
+      final updatedMem = await groupRepo.updateMemberContactName(
+        groupId: 'grp_gst_1',
+        memberId: 'gm_2',
+        name: 'Rahul Desk',
+      );
+      expect(capturedRenameBody?['name'], 'Rahul Desk');
+      expect(updatedMem.displayName, 'Rahul Desk');
+
+      await expectLater(
+        () => groupRepo.createExpense(
+          groupId: 'grp_gst_1',
+          title: 'Tea',
+          totalPaise: 5000,
+          splitType: SplitType.equal,
+          categoryId: 'cat_food',
+          expenseDate: '2026-12-14',
+          payers: const [ExpensePayer(memberId: 'gm_1', paidPaise: 5000)],
+          splitInputs: const [SplitParticipantInput(memberId: 'gm_1')],
+          idempotencyKey: 'k-del',
+        ),
+        throwsA(
+          isA<AppException>()
+              .having((e) => e.code, 'code', AppErrorCode.groupDeleted),
+        ),
+      );
     });
   });
 }
