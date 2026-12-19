@@ -144,7 +144,9 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/reset-password',
         builder: (_, state) => ResetPasswordScreen(
-          email: state.uri.queryParameters['email'] ?? '',
+          email: state.uri.queryParameters['identifier'] ??
+              state.uri.queryParameters['email'] ??
+              '',
           initialCode: state.uri.queryParameters['code'],
         ),
       ),

@@ -15,28 +15,28 @@ class ForgotPasswordScreen extends ConsumerStatefulWidget {
 }
 
 class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
-  final _emailCtrl = TextEditingController();
+  final _identifierCtrl = TextEditingController();
   bool _submitting = false;
 
   @override
   void dispose() {
-    _emailCtrl.dispose();
+    _identifierCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
     setState(() => _submitting = true);
     try {
-      final code = await ref
-          .read(authRepoProvider)
-          .requestPasswordReset(_emailCtrl.text);
+      final raw = _identifierCtrl.text.trim();
+      final code = await ref.read(authRepoProvider).requestPasswordReset(raw);
       if (!mounted) return;
       showAppMessage(context, 'If an account exists, a reset code was sent.');
+      final normalized = raw.contains('@') ? raw.toLowerCase() : raw;
       context.go(
         Uri(
           path: '/reset-password',
           queryParameters: {
-            'email': _emailCtrl.text.trim().toLowerCase(),
+            'identifier': normalized,
             'code': ?code,
           },
         ).toString(),
@@ -74,18 +74,23 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Enter your registered email to receive a 6-digit reset code.',
+                    'Enter your registered email address or 10-digit phone number to receive a 6-digit reset code.',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: ext.mutedText,
                         ),
                   ),
                   const SizedBox(height: 22),
                   TextField(
-                    controller: _emailCtrl,
-                    keyboardType: TextInputType.emailAddress,
+                    controller: _identifierCtrl,
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) {
+                      if (!_submitting) _submit();
+                    },
                     decoration: const InputDecoration(
-                      labelText: 'Email address',
-                      prefixIcon: Icon(Icons.mail_outline_rounded),
+                      labelText: 'Email or 10-digit phone number',
+                      hintText: 'you@example.com or 9876543210',
+                      prefixIcon: Icon(Icons.person_outline_rounded),
                     ),
                   ),
                   const SizedBox(height: 18),

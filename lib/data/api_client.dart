@@ -39,6 +39,7 @@ class HisaabApiClient {
   String? _autoAndroidUrl;
   DateTime? _lastWarmUpAt;
   Future<void>? _warmUpInFlight;
+  Future<bool>? _refreshInFlight;
 
   static Map<String, String> _loadStoredCookies(SharedPreferences? prefs) {
     final raw = prefs?.getString(_cookiesKey);
@@ -102,8 +103,11 @@ class HisaabApiClient {
       _autoAndroidUrl ??
       platformDefaultBaseUrl();
 
+  bool get hasRefreshToken =>
+      _cookies.keys.any((k) => k.contains('refresh_token'));
+
   bool get hasSessionCookie =>
-      _cookies.keys.any((k) => k.contains('session_token'));
+      _cookies.keys.any((k) => k.contains('session_token')) || hasRefreshToken;
 
   Future<void> setBaseUrl(String? rawUrl) async {
     _autoAndroidUrl = null;
@@ -317,51 +321,91 @@ class HisaabApiClient {
     final targetBaseUrl = await _resolveEffectiveBaseUrl();
     final normalizedPath = path.startsWith('/') ? path : '/$path';
     final uri = Uri.parse('$targetBaseUrl$normalizedPath');
-    final request = http.Request('GET', uri);
-    request.headers['Accept'] = 'text/event-stream';
-    request.headers['Cache-Control'] = 'no-cache';
-    if (!kIsWeb) request.headers['Origin'] = _nativeOrigin;
-    if (_cookies.isNotEmpty) {
-      request.headers['Cookie'] =
-          _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
-    }
-    return _http.send(request).timeout(_timeout);
-  }
 
-  Future<Map<String, dynamic>> _request(
-    String method,
-    String path, {
-    Map<String, String>? query,
-    Object? body,
-    Map<String, String>? extraHeaders,
-  }) async {
-    final targetBaseUrl = await _resolveEffectiveBaseUrl();
-    final normalizedPath = path.startsWith('/') ? path : '/$path';
-    final baseUri = Uri.parse('$targetBaseUrl$normalizedPath');
-    final cleanQuery = <String, String>{};
-    if (query != null) {
-      for (final e in query.entries) {
-        if (e.value.isNotEmpty) cleanQuery[e.key] = e.value;
+    Future<http.StreamedResponse> sendOpen() {
+      final request = http.Request('GET', uri);
+      request.headers['Accept'] = 'text/event-stream';
+      request.headers['Cache-Control'] = 'no-cache';
+      if (!kIsWeb) request.headers['Origin'] = _nativeOrigin;
+      if (_cookies.isNotEmpty) {
+        request.headers['Cookie'] =
+            _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+      }
+      return _http.send(request).timeout(_timeout);
+    }
+
+    var streamed = await sendOpen();
+    if (streamed.statusCode == 401 && (hasRefreshToken || kIsWeb)) {
+      await streamed.stream.drain<void>().catchError((_) {});
+      if (await _refreshSession()) {
+        streamed = await sendOpen();
       }
     }
-    final uri = cleanQuery.isEmpty
-        ? baseUri
-        : baseUri.replace(queryParameters: cleanQuery);
+    return streamed;
+  }
 
+  static bool _isRefreshEligiblePath(String normalizedPath) {
+    return normalizedPath != '/api/auth/refresh' &&
+        !normalizedPath.startsWith('/api/auth/sign-in/') &&
+        !normalizedPath.startsWith('/api/auth/sign-up/') &&
+        normalizedPath != '/api/auth/sign-out';
+  }
+
+  Future<bool> _refreshSession() {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
+
+    final future = () async {
+      try {
+        final targetBaseUrl = await _resolveEffectiveBaseUrl();
+        final uri = Uri.parse('$targetBaseUrl/api/auth/refresh');
+        final headers = <String, String>{
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          if (!kIsWeb) 'Origin': _nativeOrigin,
+          if (_cookies.isNotEmpty)
+            'Cookie':
+                _cookies.entries.map((e) => '${e.key}=${e.value}').join('; '),
+        };
+        final res = await _http
+            .post(uri, headers: headers, body: '{}')
+            .timeout(_timeout);
+        await _captureCookies(res.headers['set-cookie']);
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          return true;
+        }
+        if (res.statusCode == 401 || res.statusCode == 403) {
+          await clearCookies();
+        }
+        return false;
+      } catch (_) {
+        return false;
+      } finally {
+        _refreshInFlight = null;
+      }
+    }();
+    _refreshInFlight = future;
+    return future;
+  }
+
+  Future<http.Response> _dispatchRequest(
+    String method,
+    Uri uri,
+    String? encodedBody,
+    Map<String, String>? extraHeaders,
+    String targetBaseUrl,
+  ) async {
     final headers = <String, String>{
       'Accept': 'application/json',
       if (!kIsWeb) 'Origin': _nativeOrigin,
       if (_cookies.isNotEmpty)
         'Cookie': _cookies.entries.map((e) => '${e.key}=${e.value}').join('; '),
-      if (body != null) 'Content-Type': 'application/json',
+      if (encodedBody != null) 'Content-Type': 'application/json',
       ...?extraHeaders,
     };
 
-    final encodedBody = body == null ? null : jsonEncode(body);
-
-    http.Response response;
     try {
-      response = switch (method) {
+      return switch (method) {
         'GET' => await _http.get(uri, headers: headers).timeout(_timeout),
         'POST' => await _http
             .post(uri, headers: headers, body: encodedBody)
@@ -392,8 +436,55 @@ class HisaabApiClient {
         'Cannot reach backend at $targetBaseUrl (${e.message}). Make sure the backend server is running.',
       );
     }
+  }
 
+  Future<Map<String, dynamic>> _request(
+    String method,
+    String path, {
+    Map<String, String>? query,
+    Object? body,
+    Map<String, String>? extraHeaders,
+    bool retryOnUnauthorized = true,
+  }) async {
+    final targetBaseUrl = await _resolveEffectiveBaseUrl();
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
+    final baseUri = Uri.parse('$targetBaseUrl$normalizedPath');
+    final cleanQuery = <String, String>{};
+    if (query != null) {
+      for (final e in query.entries) {
+        if (e.value.isNotEmpty) cleanQuery[e.key] = e.value;
+      }
+    }
+    final uri = cleanQuery.isEmpty
+        ? baseUri
+        : baseUri.replace(queryParameters: cleanQuery);
+
+    final encodedBody = body == null ? null : jsonEncode(body);
+    var response = await _dispatchRequest(
+      method,
+      uri,
+      encodedBody,
+      extraHeaders,
+      targetBaseUrl,
+    );
     await _captureCookies(response.headers['set-cookie']);
+
+    if (retryOnUnauthorized &&
+        response.statusCode == 401 &&
+        _isRefreshEligiblePath(normalizedPath) &&
+        (hasRefreshToken || kIsWeb)) {
+      final refreshed = await _refreshSession();
+      if (refreshed) {
+        response = await _dispatchRequest(
+          method,
+          uri,
+          encodedBody,
+          extraHeaders,
+          targetBaseUrl,
+        );
+        await _captureCookies(response.headers['set-cookie']);
+      }
+    }
 
     Map<String, dynamic> decoded = {};
     if (response.body.trim().isNotEmpty) {

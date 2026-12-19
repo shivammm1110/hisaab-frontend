@@ -15,6 +15,7 @@ import 'package:hisaab/data/seed_data.dart';
 import 'package:hisaab/domain/models.dart';
 import 'package:hisaab/domain/split_calculator.dart';
 import 'package:hisaab/state/providers.dart';
+import 'package:hisaab/ui/screens/auth/forgot_password_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expense_detail_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expense_form_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expenses_screen.dart';
@@ -987,6 +988,56 @@ void main() {
     expect(find.text('Deleted by Asha Patel'), findsOneWidget);
     expect(find.byKey(const Key('leave_deleted_group_button')), findsOneWidget);
     expect(find.text('Add expense'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Forgot password supports 10-digit phone number and 000000 OTP reset flow',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
+    final db = LocalHisaabDatabase.inMemory();
+    final authRepo = LocalAuthRepository(db);
+    await authRepo.register(
+      name: 'Rohan Mehta',
+      email: 'rohan.reset@example.com',
+      password: 'OldStrongPassword#2026',
+      phone: '9876543219',
+    );
+    await authRepo.verifyEmail(
+      email: 'rohan.reset@example.com',
+      code: '000000',
+    );
+    await authRepo.logout();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+        ],
+        child: MaterialApp(
+          theme: HisaabTheme.light(),
+          home: const ForgotPasswordScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Email or 10-digit phone number'), findsOneWidget);
+    final code = await authRepo.requestPasswordReset('9876543219');
+    expect(code, isNotNull);
+
+    await authRepo.resetPassword(
+      email: '9876543219',
+      code: '000000',
+      newPassword: 'BrandNewStrongPassword#2026',
+    );
+    final loginRes = await authRepo.login(
+      email: '9876543219',
+      password: 'BrandNewStrongPassword#2026',
+    );
+    expect(loginRes.user.email, 'rohan.reset@example.com');
     expect(tester.takeException(), isNull);
   });
 }

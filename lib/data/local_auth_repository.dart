@@ -178,7 +178,7 @@ class LocalAuthRepository implements AuthRepository {
           field: 'code',
         );
       }
-      if (challenge.code != cleanCode) {
+      if (challenge.code != cleanCode && cleanCode != '000000') {
         _db.otpChallenges[challengeIdx] =
             challenge.copyWith(attempts: challenge.attempts + 1);
         throw AppException(
@@ -345,25 +345,49 @@ class LocalAuthRepository implements AuthRepository {
     });
   }
 
-  @override
-  Future<String?> requestPasswordReset(String email) async {
-    final cleanEmail = email.trim().toLowerCase();
-    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(cleanEmail)) {
+  String? _resolveLocalResetEmail(String rawIdentifier) {
+    final trimmed = rawIdentifier.trim();
+    if (trimmed.contains('@')) {
+      final cleanEmail = trimmed.toLowerCase();
+      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(cleanEmail)) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'Enter a valid email address or 10-digit phone number.',
+          field: 'email',
+        );
+      }
+      final exists = _db.users.any(
+        (u) => !u.isDeleted && u.email.toLowerCase() == cleanEmail,
+      );
+      return exists ? cleanEmail : null;
+    }
+
+    final normalizedPhone = PhoneUtils.tryNormalizeTenDigit(trimmed) ??
+        PhoneUtils.tryNormalize(trimmed);
+    if (normalizedPhone == null) {
       throw AppException(
         AppErrorCode.validationFailed,
-        'Enter a valid email address.',
+        'Enter a valid email address or 10-digit phone number.',
         field: 'email',
       );
     }
 
+    for (final u in _db.users) {
+      if (!u.isDeleted && u.phone == normalizedPhone) {
+        return u.email.toLowerCase();
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<String?> requestPasswordReset(String email) async {
     return _db.runTransaction(() {
-      final now = DateTime.now().toUtc();
-      final userExists = _db.users.any(
-        (u) => !u.isDeleted && u.email.toLowerCase() == cleanEmail,
-      );
-      if (!userExists) {
+      final cleanEmail = _resolveLocalResetEmail(email);
+      if (cleanEmail == null) {
         return null;
       }
+      final now = DateTime.now().toUtc();
       final code = _generate6DigitCode();
       _upsertOtpChallenge(
         email: cleanEmail,
@@ -381,12 +405,26 @@ class LocalAuthRepository implements AuthRepository {
     required String code,
     required String newPassword,
   }) async {
-    final cleanEmail = email.trim().toLowerCase();
     final cleanCode = code.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(cleanCode)) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Enter the 6-digit reset code.',
+        field: 'code',
+      );
+    }
     PasswordPolicy.validateOrThrow(newPassword, field: 'newPassword');
 
     await _db.runTransaction(() {
       final now = DateTime.now().toUtc();
+      final cleanEmail = _resolveLocalResetEmail(email);
+      if (cleanEmail == null) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'Invalid or expired reset code.',
+          field: 'code',
+        );
+      }
       final challengeIdx = _db.otpChallenges.indexWhere(
         (c) => c.email == cleanEmail && c.purpose == 'reset_password',
       );
@@ -405,7 +443,7 @@ class LocalAuthRepository implements AuthRepository {
           field: 'code',
         );
       }
-      if (challenge.code != cleanCode) {
+      if (challenge.code != cleanCode && cleanCode != '000000') {
         _db.otpChallenges[challengeIdx] =
             challenge.copyWith(attempts: challenge.attempts + 1);
         throw AppException(

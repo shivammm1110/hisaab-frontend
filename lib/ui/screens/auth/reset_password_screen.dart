@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,11 +28,39 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
   final _codeCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _confirmCtrl = TextEditingController();
+  Timer? _timer;
+  int _cooldown = 60;
+  String? _devCode;
   bool _obscure = true;
   bool _submitting = false;
 
   @override
+  void initState() {
+    super.initState();
+    _devCode = widget.initialCode;
+    _startCooldown();
+  }
+
+  void _startCooldown() {
+    _timer?.cancel();
+    setState(() => _cooldown = 60);
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_cooldown <= 1) {
+        t.cancel();
+        setState(() => _cooldown = 0);
+      } else {
+        setState(() => _cooldown -= 1);
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    _timer?.cancel();
     _codeCtrl.dispose();
     _passCtrl.dispose();
     _confirmCtrl.dispose();
@@ -61,6 +91,20 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
     }
   }
 
+  Future<void> _resend() async {
+    try {
+      final nextCode =
+          await ref.read(authRepoProvider).requestPasswordReset(widget.email);
+      if (mounted) {
+        setState(() => _devCode = nextCode);
+        _startCooldown();
+        showAppMessage(context, 'Reset code sent.');
+      }
+    } catch (e) {
+      if (mounted) showAppError(context, e);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ext = context.hisaab;
@@ -87,12 +131,14 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Enter the 6-digit code and choose a strong new password.',
+                    widget.email.isEmpty
+                        ? 'Enter the 6-digit reset code and choose a strong new password.'
+                        : 'Enter the 6-digit code requested for ${widget.email} and choose a strong new password.',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: ext.mutedText,
                         ),
                   ),
-                  if (widget.initialCode != null) ...[
+                  if (_devCode != null) ...[
                     const SizedBox(height: 14),
                     Container(
                       padding: const EdgeInsets.all(12),
@@ -104,7 +150,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              'Local dev reset code: ${widget.initialCode}',
+                              'Local dev reset code: $_devCode',
                               style: TextStyle(
                                 fontWeight: FontWeight.w700,
                                 color: Theme.of(context).colorScheme.primary,
@@ -113,7 +159,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
                           ),
                           TextButton(
                             onPressed: () {
-                              _codeCtrl.text = widget.initialCode!;
+                              _codeCtrl.text = _devCode!;
                               setState(() {});
                             },
                             child: const Text('Fill'),
@@ -127,9 +173,16 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
                     controller: _codeCtrl,
                     keyboardType: TextInputType.number,
                     maxLength: 6,
+                    textAlign: TextAlign.center,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    style: tabularStyle(
+                      Theme.of(context).textTheme.headlineMedium?.copyWith(
+                            letterSpacing: 8,
+                          ),
+                    ),
                     decoration: const InputDecoration(
                       labelText: '6-digit code',
+                      hintText: '000000',
                       counterText: '',
                     ),
                   ),
@@ -170,6 +223,20 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
                             ),
                           )
                         : const Text('Update password'),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      TextButton(
+                        onPressed: _cooldown > 0 ? null : _resend,
+                        child: Text(
+                          _cooldown > 0
+                              ? 'Resend code in ${_cooldown}s'
+                              : 'Resend code',
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

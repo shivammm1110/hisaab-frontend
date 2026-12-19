@@ -2187,5 +2187,159 @@ APP_ENV=staging
         ),
       );
     });
+
+    test(
+        'auto-refreshes expired access session with single-flight lock and resets password by phone or email',
+        () async {
+      var refreshCalls = 0;
+      var accessCookieValue = 'tok_expired';
+      var refreshCookieValue = 'ref_1';
+      String? capturedResetReqIdentifier;
+      String? capturedResetConfirmIdentifier;
+      String? capturedResetConfirmOtp;
+
+      final mockHttp = MockClient((req) async {
+        final path = req.url.path;
+
+        if (path == '/api/auth/refresh' && req.method == 'POST') {
+          refreshCalls++;
+          expect(req.headers['cookie'], contains('hisaab.refresh_token=$refreshCookieValue'));
+          accessCookieValue = 'tok_fresh_2';
+          refreshCookieValue = 'ref_2';
+          return http.Response(
+            jsonEncode({'status': true}),
+            200,
+            headers: {
+              'content-type': 'application/json',
+              'set-cookie':
+                  'better-auth.session_token=$accessCookieValue; Max-Age=900; Path=/; HttpOnly; SameSite=Lax, '
+                      'hisaab.refresh_token=$refreshCookieValue; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax',
+            },
+          );
+        }
+
+        if (path == '/api/v1/me' && req.method == 'GET') {
+          final cookie = req.headers['cookie'] ?? '';
+          if (!cookie.contains('better-auth.session_token=tok_fresh_2')) {
+            return http.Response(
+              jsonEncode({
+                'error': {'code': 'UNAUTHENTICATED', 'message': 'Expired'}
+              }),
+              401,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'id': '675a00000000000000000001',
+                'name': 'Shivam Verma',
+                'email': 'shivam@example.com',
+                'phone': '+919876543210',
+                'emailVerified': true,
+                'timezone': 'Asia/Kolkata',
+                'theme': 'light',
+                'currency': 'INR',
+                'createdAt': '2026-12-11T10:00:00.000Z',
+                'updatedAt': '2026-12-11T10:00:00.000Z',
+              },
+              'meta': {},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        if (path == '/api/v1/categories' && req.method == 'GET') {
+          final cookie = req.headers['cookie'] ?? '';
+          if (!cookie.contains('better-auth.session_token=tok_fresh_2')) {
+            return http.Response(
+              jsonEncode({
+                'error': {'code': 'UNAUTHENTICATED', 'message': 'Expired'}
+              }),
+              401,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response(
+            jsonEncode({'data': [], 'meta': {}}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        if (path == '/api/auth/password-reset/request' && req.method == 'POST') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          capturedResetReqIdentifier = body['identifier'] as String?;
+          return http.Response(
+            jsonEncode({'success': true}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        if (path == '/api/auth/password-reset/confirm' && req.method == 'POST') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          capturedResetConfirmIdentifier = body['identifier'] as String?;
+          capturedResetConfirmOtp = body['otp'] as String?;
+          return http.Response(
+            jsonEncode({'success': true}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        return http.Response(
+          jsonEncode({
+            'error': {'code': 'NOT_FOUND', 'message': 'Unexpected route $path'}
+          }),
+          404,
+        );
+      });
+
+      SharedPreferences.setMockInitialValues({
+        'hisaab_api_cookies_v1': jsonEncode({
+          'better-auth.session_token': accessCookieValue,
+          'hisaab.refresh_token': refreshCookieValue,
+        }),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final shadowDb = LocalHisaabDatabase.inMemory();
+      final client = HisaabApiClient(
+        prefs: prefs,
+        httpClient: mockHttp,
+        initialBaseUrl: 'http://localhost:3000',
+      );
+      expect(client.hasRefreshToken, isTrue);
+      expect(client.hasSessionCookie, isTrue);
+
+      // Two concurrent 401 requests trigger only ONE /api/auth/refresh rotation.
+      final results = await Future.wait([
+        client.getJson('/api/v1/me'),
+        client.getJson('/api/v1/categories'),
+      ]);
+      expect(refreshCalls, 1);
+      expect((results[0]['data'] as Map<String, dynamic>)['name'], 'Shivam Verma');
+
+      final auth = ApiAuthRepository(
+        client: client,
+        shadowDb: shadowDb,
+        cache: LocalApiCache(prefs),
+      );
+
+      await auth.requestPasswordReset('9876543210');
+      expect(capturedResetReqIdentifier, '+919876543210');
+
+      await auth.resetPassword(
+        email: '9876543210',
+        code: '000000',
+        newPassword: 'UpdatedStrongPassword#2026',
+      );
+      expect(capturedResetConfirmIdentifier, '+919876543210');
+      expect(capturedResetConfirmOtp, '000000');
+
+      await auth.requestPasswordReset('Shivam@Example.com');
+      expect(capturedResetReqIdentifier, 'shivam@example.com');
+    });
   });
 }

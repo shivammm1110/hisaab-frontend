@@ -192,6 +192,31 @@ class ApiAuthRepository implements AuthRepository {
     return null;
   }
 
+  static ({bool isEmail, String value}) _normalizeIdentifier(String rawInput) {
+    final trimmed = rawInput.trim();
+    if (trimmed.contains('@')) {
+      final cleanEmail = trimmed.toLowerCase();
+      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(cleanEmail)) {
+        throw AppException(
+          AppErrorCode.validationFailed,
+          'Enter a valid email address or 10-digit phone number.',
+          field: 'email',
+        );
+      }
+      return (isEmail: true, value: cleanEmail);
+    }
+    final normalizedPhone = PhoneUtils.tryNormalizeTenDigit(trimmed) ??
+        PhoneUtils.tryNormalize(trimmed);
+    if (normalizedPhone == null) {
+      throw AppException(
+        AppErrorCode.validationFailed,
+        'Enter a valid email address or 10-digit phone number.',
+        field: 'email',
+      );
+    }
+    return (isEmail: false, value: normalizedPhone);
+  }
+
   @override
   Future<AuthResult> login({
     required String email,
@@ -205,22 +230,9 @@ class ApiAuthRepository implements AuthRepository {
       );
     }
 
-    final isEmail = rawIdentifier.contains('@');
-    late final String requestIdentifier;
-    if (isEmail) {
-      requestIdentifier = rawIdentifier.toLowerCase();
-    } else {
-      final normalizedPhone = PhoneUtils.tryNormalizeTenDigit(rawIdentifier) ??
-          PhoneUtils.tryNormalize(rawIdentifier);
-      if (normalizedPhone == null) {
-        throw AppException(
-          AppErrorCode.validationFailed,
-          'Enter a valid email address or 10-digit phone number.',
-          field: 'email',
-        );
-      }
-      requestIdentifier = normalizedPhone;
-    }
+    final parsed = _normalizeIdentifier(rawIdentifier);
+    final isEmail = parsed.isEmail;
+    final requestIdentifier = parsed.value;
 
     try {
       if (isEmail) {
@@ -284,19 +296,22 @@ class ApiAuthRepository implements AuthRepository {
 
   @override
   Future<String?> requestPasswordReset(String email) async {
-    final cleanEmail = email.trim().toLowerCase();
-    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(cleanEmail)) {
-      throw AppException(
-        AppErrorCode.validationFailed,
-        'Enter a valid email address.',
-        field: 'email',
+    final parsed = _normalizeIdentifier(email);
+    try {
+      await _client.postJson(
+        '/api/auth/password-reset/request',
+        body: {'identifier': parsed.value},
       );
+    } on AppException catch (e) {
+      if (e.code == AppErrorCode.notFound && parsed.isEmail) {
+        await _client.postJson(
+          '/api/auth/email-otp/request-password-reset',
+          body: {'email': parsed.value},
+        );
+      } else {
+        rethrow;
+      }
     }
-
-    await _client.postJson(
-      '/api/auth/email-otp/request-password-reset',
-      body: {'email': cleanEmail},
-    );
     return null;
   }
 
@@ -306,7 +321,7 @@ class ApiAuthRepository implements AuthRepository {
     required String code,
     required String newPassword,
   }) async {
-    final cleanEmail = email.trim().toLowerCase();
+    final parsed = _normalizeIdentifier(email);
     final cleanCode = code.trim();
     if (!RegExp(r'^\d{6}$').hasMatch(cleanCode)) {
       throw AppException(
@@ -317,14 +332,29 @@ class ApiAuthRepository implements AuthRepository {
     }
     PasswordPolicy.validateOrThrow(newPassword, field: 'newPassword');
 
-    await _client.postJson(
-      '/api/auth/email-otp/reset-password',
-      body: {
-        'email': cleanEmail,
-        'otp': cleanCode,
-        'password': newPassword,
-      },
-    );
+    try {
+      await _client.postJson(
+        '/api/auth/password-reset/confirm',
+        body: {
+          'identifier': parsed.value,
+          'otp': cleanCode,
+          'password': newPassword,
+        },
+      );
+    } on AppException catch (e) {
+      if (e.code == AppErrorCode.notFound && parsed.isEmail) {
+        await _client.postJson(
+          '/api/auth/email-otp/reset-password',
+          body: {
+            'email': parsed.value,
+            'otp': cleanCode,
+            'password': newPassword,
+          },
+        );
+      } else {
+        rethrow;
+      }
+    }
   }
 
   @override
