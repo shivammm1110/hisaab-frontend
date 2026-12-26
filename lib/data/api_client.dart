@@ -9,6 +9,16 @@ import '../app/env.dart';
 import '../domain/errors.dart';
 import 'http_client_factory.dart';
 
+const int _jsonIsolateDecodeThresholdChars = 16 * 1024;
+
+Map<String, dynamic> _decodeJsonResponseInIsolate(String body) {
+  final raw = jsonDecode(body);
+  if (raw is Map<String, dynamic>) {
+    return raw;
+  }
+  return const <String, dynamic>{};
+}
+
 /// Persistent HTTP client with cookie-jar management for Express + Better Auth.
 class HisaabApiClient {
   HisaabApiClient({
@@ -40,6 +50,17 @@ class HisaabApiClient {
   DateTime? _lastWarmUpAt;
   Future<void>? _warmUpInFlight;
   Future<bool>? _refreshInFlight;
+
+  /// Decodes a JSON object response on a worker isolate when large enough
+  /// to block a 60fps UI frame on the main isolate.
+  static Future<Map<String, dynamic>> decodeJsonResponseObject(
+    String body,
+  ) async {
+    if (body.length >= _jsonIsolateDecodeThresholdChars) {
+      return compute(_decodeJsonResponseInIsolate, body);
+    }
+    return _decodeJsonResponseInIsolate(body);
+  }
 
   static Map<String, String> _loadStoredCookies(SharedPreferences? prefs) {
     final raw = prefs?.getString(_cookiesKey);
@@ -487,12 +508,10 @@ class HisaabApiClient {
     }
 
     Map<String, dynamic> decoded = {};
-    if (response.body.trim().isNotEmpty) {
+    final responseBody = response.body;
+    if (responseBody.trim().isNotEmpty) {
       try {
-        final raw = jsonDecode(response.body);
-        if (raw is Map<String, dynamic>) {
-          decoded = raw;
-        }
+        decoded = await decodeJsonResponseObject(responseBody);
       } catch (_) {
         if (response.statusCode >= 400) {
           throw AppException(

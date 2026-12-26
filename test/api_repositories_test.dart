@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
 import 'package:hisaab/app/env.dart';
 import 'package:hisaab/data/api_auth_repository.dart';
 import 'package:hisaab/data/api_client.dart';
@@ -12,6 +14,7 @@ import 'package:hisaab/data/api_report_repository.dart';
 import 'package:hisaab/data/local_api_cache.dart';
 import 'package:hisaab/data/local_database.dart';
 import 'package:hisaab/data/repositories.dart';
+import 'package:hisaab/domain/balance_calculator.dart';
 import 'package:hisaab/domain/errors.dart';
 import 'package:hisaab/domain/models.dart';
 import 'package:hisaab/domain/phone.dart';
@@ -2340,6 +2343,100 @@ APP_ENV=staging
 
       await auth.requestPasswordReset('Shivam@Example.com');
       expect(capturedResetReqIdentifier, 'shivam@example.com');
+    });
+
+    test('decodes large JSON responses via isolate helper and persists per-group Hive snapshots incrementally', () async {
+      final tempDir = await Directory.systemTemp.createTemp('hisaab_hive_test_');
+      addTearDown(() async {
+        await Hive.close();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      Hive.init(tempDir.path);
+      final box = await Hive.openBox<String>('test_cache_box');
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalApiCache(prefs, hiveBox: box);
+
+      final largeItems = List.generate(
+        600,
+        (i) => {'id': 'item_$i', 'title': 'Expense number $i with details'},
+      );
+      final largeJson = jsonEncode({'data': {'items': largeItems}, 'meta': {}});
+      expect(largeJson.length, greaterThan(16 * 1024));
+      final decodedLarge = await HisaabApiClient.decodeJsonResponseObject(largeJson);
+      expect((decodedLarge['data'] as Map)['items'], hasLength(600));
+
+      final now = DateTime.utc(2026, 12, 26, 10, 0);
+      GroupListItem makeItem(String gid, String name) {
+        final member = GroupMember(
+          id: 'gm_$gid',
+          groupId: gid,
+          userId: 'u_hive',
+          displayNameSnapshot: 'Shivam',
+          role: MemberRole.owner,
+          status: MemberStatus.active,
+          joinedAt: now,
+        );
+        final group = Group(
+          id: gid,
+          name: name,
+          type: GroupType.trip,
+          emoji: '✈️',
+          status: GroupStatus.active,
+          createdById: 'u_hive',
+          createdAt: now,
+          updatedAt: now,
+        );
+        return GroupListItem(
+          group: group,
+          callerMember: member,
+          members: [member],
+          totalSpentPaise: 0,
+          callerNetPaise: 0,
+        );
+      }
+
+      GroupDetailData makeDetail(GroupListItem item) => GroupDetailData(
+            group: item.group,
+            callerMember: item.callerMember,
+            members: item.members,
+            expenses: const [],
+            settlements: const [],
+            balances: const GroupBalancesSummary(
+              groupTotalPaise: 0,
+              outstandingPaise: 0,
+              members: [],
+            ),
+            settlementPlan: const [],
+            invites: const [],
+            activities: const [],
+          );
+
+      final item1 = makeItem('g1', 'Goa');
+      final item2 = makeItem('g2', 'Delhi');
+      await cache.saveGroupsAsync(
+        'u_hive',
+        [item1, item2],
+        {'g1': makeDetail(item1), 'g2': makeDetail(item2)},
+      );
+
+      final loaded1 = cache.loadGroups('u_hive');
+      expect(loaded1?.groupList.map((g) => g.group.id), ['g1', 'g2']);
+
+      final updatedItem2 = makeItem('g2', 'Delhi Updated');
+      cache.saveGroupSnapshot('u_hive', updatedItem2, makeDetail(updatedItem2));
+      final loaded2 = cache.loadGroups('u_hive');
+      expect(
+        loaded2?.details['g2']?.group.name,
+        'Delhi Updated',
+      );
+      expect(loaded2?.details['g1']?.group.name, 'Goa');
+
+      cache.removeGroupSnapshot('u_hive', 'g1');
+      final loaded3 = cache.loadGroups('u_hive');
+      expect(loaded3?.groupList.map((g) => g.group.id), ['g2']);
     });
   });
 }

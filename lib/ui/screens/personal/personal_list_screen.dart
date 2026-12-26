@@ -22,11 +22,16 @@ class PersonalListScreen extends ConsumerStatefulWidget {
 }
 
 class _PersonalListScreenState extends ConsumerState<PersonalListScreen> {
+  static const int _pageSize = 50;
+
   final _searchCtrl = TextEditingController();
+  final _debouncer = SearchDebouncer();
+  String _searchQuery = '';
   TransactionKind? _kindFilter;
   String? _categoryFilter;
   String? _startYmd;
   String? _endYmd;
+  int _visibleLimit = _pageSize;
 
   @override
   void initState() {
@@ -42,6 +47,7 @@ class _PersonalListScreenState extends ConsumerState<PersonalListScreen> {
 
   @override
   void dispose() {
+    _debouncer.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -61,22 +67,67 @@ class _PersonalListScreenState extends ConsumerState<PersonalListScreen> {
     final ext = context.hisaab;
 
     final useRange = _startYmd != null || _endYmd != null;
-    final summary = personalRepo.getMonthSummary(monthKey);
+    final summary = ref.watch(personalMonthSummaryProvider(monthKey));
     final txns = personalRepo.listTransactions(
       monthKey: useRange ? null : monthKey,
-      search: _searchCtrl.text,
+      search: _searchQuery,
       kind: _kindFilter,
       categoryId: _categoryFilter,
       startYmd: _startYmd,
       endYmd: _endYmd,
     );
+    final showSkeleton = txns.isEmpty &&
+        !_hasActiveFilters &&
+        _searchQuery.isEmpty &&
+        ref.watch(
+          tabSyncProvider
+              .select((s) => s.isSyncing(AppTabSyncTarget.personal.key)),
+        );
 
-    // Group transactions by calendar day.
+    final visibleCount =
+        txns.length < _visibleLimit ? txns.length : _visibleLimit;
+    final visibleTxns = txns.take(visibleCount).toList();
+    final remainingCount = txns.length - visibleTxns.length;
+
+    // Group visible transactions by calendar day.
     final grouped = <String, List<PersonalTransaction>>{};
-    for (final t in txns) {
+    for (final t in visibleTxns) {
       grouped.putIfAbsent(t.txnDate, () => []).add(t);
     }
     final days = grouped.keys.toList()..sort((a, b) => b.compareTo(a));
+
+    final flatRows = <({
+      String? dayHeader,
+      int dayNetPaise,
+      PersonalTransaction? txn,
+      bool isFirst,
+      bool isLast,
+    })>[];
+    for (final day in days) {
+      final dayItems = grouped[day]!;
+      var dayNet = 0;
+      for (final item in dayItems) {
+        dayNet += item.kind == TransactionKind.income
+            ? item.amountPaise
+            : -item.amountPaise;
+      }
+      flatRows.add((
+        dayHeader: day,
+        dayNetPaise: dayNet,
+        txn: null,
+        isFirst: false,
+        isLast: false,
+      ));
+      for (var i = 0; i < dayItems.length; i++) {
+        flatRows.add((
+          dayHeader: null,
+          dayNetPaise: 0,
+          txn: dayItems[i],
+          isFirst: i == 0,
+          isLast: i == dayItems.length - 1,
+        ));
+      }
+    }
 
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
@@ -86,12 +137,21 @@ class _PersonalListScreenState extends ConsumerState<PersonalListScreen> {
         icon: const Icon(Icons.add_rounded),
         label: const Text('Add entry'),
       ),
-      body: RefreshIndicator(
-        onRefresh: () =>
-            ref.read(tabSyncProvider.notifier).syncTab(AppTabSyncTarget.personal),
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
+      body: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (remainingCount > 0 &&
+              notification.metrics.pixels >=
+                  notification.metrics.maxScrollExtent - 320) {
+            setState(() => _visibleLimit += _pageSize);
+          }
+          return false;
+        },
+        child: RefreshIndicator(
+          onRefresh: () =>
+              ref.read(tabSyncProvider.notifier).syncTab(AppTabSyncTarget.personal),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
             sliver: SliverToBoxAdapter(
@@ -160,19 +220,33 @@ class _PersonalListScreenState extends ConsumerState<PersonalListScreen> {
                       Expanded(
                         child: TextField(
                           controller: _searchCtrl,
-                          onChanged: (_) => setState(() {}),
+                          onChanged: (value) => _debouncer.run(() {
+                            if (mounted) {
+                              setState(() {
+                                _searchQuery = value;
+                                _visibleLimit = _pageSize;
+                              });
+                            }
+                          }),
                           decoration: InputDecoration(
                             hintText: 'Search notes or categories...',
                             prefixIcon: const Icon(Icons.search_rounded),
-                            suffixIcon: _searchCtrl.text.isNotEmpty
-                                ? IconButton(
-                                    onPressed: () {
-                                      _searchCtrl.clear();
-                                      setState(() {});
-                                    },
-                                    icon: const Icon(Icons.close_rounded),
-                                  )
-                                : null,
+                            suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _searchCtrl,
+                              builder: (_, val, _) => val.text.isNotEmpty
+                                  ? IconButton(
+                                      onPressed: () {
+                                        _debouncer.cancel();
+                                        _searchCtrl.clear();
+                                        setState(() {
+                                          _searchQuery = '';
+                                          _visibleLimit = _pageSize;
+                                        });
+                                      },
+                                      icon: const Icon(Icons.close_rounded),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
                           ),
                         ),
                       ),
@@ -240,14 +314,21 @@ class _PersonalListScreenState extends ConsumerState<PersonalListScreen> {
               ),
             ),
           ),
-          if (txns.isEmpty)
+          if (showSkeleton)
+            const SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 8, 16, 100),
+              sliver: SliverToBoxAdapter(
+                child: ListLoadingSkeleton(),
+              ),
+            )
+          else if (txns.isEmpty)
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
               sliver: SliverToBoxAdapter(
                 child: EmptyStateCard(
                   icon: Icons.receipt_long_rounded,
                   title: 'No transactions found',
-                  subtitle: _hasActiveFilters || _searchCtrl.text.isNotEmpty
+                  subtitle: _hasActiveFilters || _searchQuery.isNotEmpty
                       ? 'Try clearing your search or filters.'
                       : 'Tap "+ Add entry" to record an expense or income.',
                   actionLabel: 'Add entry',
@@ -255,74 +336,75 @@ class _PersonalListScreenState extends ConsumerState<PersonalListScreen> {
                 ),
               ),
             )
-          else
+          else ...[
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                0,
+                16,
+                remainingCount > 0 ? 12 : 100,
+              ),
               sliver: SliverList.builder(
-                itemCount: days.length,
+                itemCount: flatRows.length,
                 itemBuilder: (context, idx) {
-                  final day = days[idx];
-                  final dayItems = grouped[day]!;
-                  var dayNet = 0;
-                  for (final item in dayItems) {
-                    dayNet += item.kind == TransactionKind.income
-                        ? item.amountPaise
-                        : -item.amountPaise;
+                  final row = flatRows[idx];
+                  if (row.dayHeader != null) {
+                    return Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        4,
+                        idx == 0 ? 6 : 16,
+                        4,
+                        6,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            CalendarDate.formatFriendlyDay(row.dayHeader!),
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(color: ext.mutedText),
+                          ),
+                          Text(
+                            Money.formatInr(row.dayNetPaise, showSign: true),
+                            style: tabularStyle(
+                              Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
                   }
-
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 6,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                CalendarDate.formatFriendlyDay(day),
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium
-                                    ?.copyWith(color: ext.mutedText),
-                              ),
-                              Text(
-                                Money.formatInr(dayNet, showSign: true),
-                                style: tabularStyle(
-                                  Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        SoftCard(
-                          padding: EdgeInsets.zero,
-                          child: Column(
-                            children: [
-                              for (var i = 0; i < dayItems.length; i++) ...[
-                                if (i > 0) const Divider(height: 1),
-                                _SwipeableTxnRow(
-                                  txn: dayItems[i],
-                                  category: categories[dayItems[i].categoryId],
-                                  onTap: () =>
-                                      context.push('/personal/${dayItems[i].id}'),
-                                  onDelete: () => _deleteWithUndo(dayItems[i]),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
+                  final txn = row.txn!;
+                  return GroupedCardItemSlot(
+                    key: ValueKey(txn.id),
+                    isFirst: row.isFirst,
+                    isLast: row.isLast,
+                    child: _SwipeableTxnRow(
+                      txn: txn,
+                      category: categories[txn.categoryId],
+                      onTap: () => context.push('/personal/${txn.id}'),
+                      onDelete: () => _deleteWithUndo(txn),
                     ),
                   );
                 },
               ),
             ),
+            if (remainingCount > 0)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+                sliver: SliverToBoxAdapter(
+                  child: LoadMoreListFooter(
+                    remainingCount: remainingCount,
+                    onLoadMore: () =>
+                        setState(() => _visibleLimit += _pageSize),
+                  ),
+                ),
+              ),
+          ],
         ],
+        ),
         ),
       ),
     );

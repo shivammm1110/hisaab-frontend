@@ -18,7 +18,10 @@ class NotificationsScreen extends ConsumerStatefulWidget {
 }
 
 class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
+  static const int _pageSize = 30;
+
   final Set<String> _busySettlementIds = <String>{};
+  int _visibleLimit = _pageSize;
 
   Future<void> _respondToSettlementRequest(
     NotificationItem n, {
@@ -139,116 +142,184 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     final unreadCount = items.where((n) => n.isUnread).length;
     final ext = context.hisaab;
 
+    final visibleCount =
+        items.length < _visibleLimit ? items.length : _visibleLimit;
+    final visibleItems = items.take(visibleCount).toList();
+    final remainingCount = items.length - visibleItems.length;
+
     final grouped = <String, List<NotificationItem>>{};
-    for (final n in items) {
+    for (final n in visibleItems) {
       final day = CalendarDate.fromDateTime(n.createdAt.toLocal());
       grouped.putIfAbsent(day, () => []).add(n);
     }
     final days = grouped.keys.toList()..sort((a, b) => b.compareTo(a));
 
+    final flatRows = <({
+      String? dayHeader,
+      NotificationItem? item,
+      bool isFirst,
+      bool isLast,
+    })>[];
+    for (final day in days) {
+      flatRows.add((dayHeader: day, item: null, isFirst: false, isLast: false));
+      final dayItems = grouped[day]!;
+      for (var i = 0; i < dayItems.length; i++) {
+        flatRows.add((
+          dayHeader: null,
+          item: dayItems[i],
+          isFirst: i == 0,
+          isLast: i == dayItems.length - 1,
+        ));
+      }
+    }
+
     return Scaffold(
-      body: RefreshIndicator(
-        onRefresh: () => ref
-            .read(tabSyncProvider.notifier)
-            .syncTab(AppTabSyncTarget.notifications),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              Text(
-                'Notifications',
-                style: Theme.of(context).textTheme.headlineMedium,
+      body: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (remainingCount > 0 &&
+              notification.metrics.pixels >=
+                  notification.metrics.maxScrollExtent - 320) {
+            setState(() => _visibleLimit += _pageSize);
+          }
+          return false;
+        },
+        child: RefreshIndicator(
+          onRefresh: () => ref
+              .read(tabSyncProvider.notifier)
+              .syncTab(AppTabSyncTarget.notifications),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                sliver: SliverToBoxAdapter(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        'Notifications',
+                        style: Theme.of(context).textTheme.headlineMedium,
+                      ),
+                      if (unreadCount > 0)
+                        TextButton.icon(
+                          onPressed: () async {
+                            try {
+                              await repo.markAllRead();
+                              ref.read(dataRevisionProvider.notifier).bump();
+                            } catch (e) {
+                              if (context.mounted) showAppError(context, e);
+                            }
+                          },
+                          icon: const Icon(Icons.done_all_rounded, size: 18),
+                          label: const Text('Mark all read'),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-              if (unreadCount > 0)
-                TextButton.icon(
-                  onPressed: () async {
-                    try {
-                      await repo.markAllRead();
-                      ref.read(dataRevisionProvider.notifier).bump();
-                    } catch (e) {
-                      if (context.mounted) showAppError(context, e);
-                    }
-                  },
-                  icon: const Icon(Icons.done_all_rounded, size: 18),
-                  label: const Text('Mark all read'),
+              if (items.isEmpty)
+                const SliverPadding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 40),
+                  sliver: SliverToBoxAdapter(
+                    child: EmptyStateCard(
+                      icon: Icons.notifications_none_rounded,
+                      title: 'All caught up',
+                      subtitle:
+                          'Group expenses, settlements, and member updates appear here.',
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    0,
+                    16,
+                    remainingCount > 0 ? 12 : 40,
+                  ),
+                  sliver: SliverList.builder(
+                    itemCount: flatRows.length,
+                    itemBuilder: (context, index) {
+                      final row = flatRows[index];
+                      if (row.dayHeader != null) {
+                        return Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            4,
+                            index == 0 ? 6 : 16,
+                            4,
+                            6,
+                          ),
+                          child: Text(
+                            CalendarDate.formatFriendlyDay(row.dayHeader!),
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(color: ext.mutedText),
+                          ),
+                        );
+                      }
+                      final n = row.item!;
+                      final settlementId =
+                          n.metadata?['settlementId'] as String? ??
+                              n.entityId ??
+                              '';
+                      final canRespond = _isPendingSettlementForUser(n);
+                      return GroupedCardItemSlot(
+                        key: ValueKey(n.id),
+                        isFirst: row.isFirst,
+                        isLast: row.isLast,
+                        child: _NotificationRow(
+                          item: n,
+                          settlementStatus: _resolveSettlementBadge(n),
+                          canRespond: canRespond,
+                          isBusy: _busySettlementIds.contains(settlementId),
+                          onConfirm: () => _respondToSettlementRequest(
+                            n,
+                            confirm: true,
+                          ),
+                          onReject: (reason) => _respondToSettlementRequest(
+                            n,
+                            confirm: false,
+                            reason: reason,
+                          ),
+                          onTap: canRespond
+                              ? null
+                              : () async {
+                                  try {
+                                    await repo.deleteNotification(n.id);
+                                    ref
+                                        .read(dataRevisionProvider.notifier)
+                                        .bump();
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      showAppError(context, e);
+                                    }
+                                  }
+                                  if (!context.mounted) return;
+                                  _deepLink(context, n);
+                                },
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              if (remainingCount > 0)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+                  sliver: SliverToBoxAdapter(
+                    child: LoadMoreListFooter(
+                      remainingCount: remainingCount,
+                      onLoadMore: () =>
+                          setState(() => _visibleLimit += _pageSize),
+                    ),
+                  ),
                 ),
             ],
           ),
-          const SizedBox(height: 12),
-          if (items.isEmpty)
-            const EmptyStateCard(
-              icon: Icons.notifications_none_rounded,
-              title: 'All caught up',
-              subtitle:
-                  'Group expenses, settlements, and member updates appear here.',
-            )
-          else
-            for (final day in days) ...[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                child: Text(
-                  CalendarDate.formatFriendlyDay(day),
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(color: ext.mutedText),
-                ),
-              ),
-              SoftCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    for (var i = 0; i < grouped[day]!.length; i++) ...[
-                      if (i > 0) const Divider(height: 1),
-                      _NotificationRow(
-                        item: grouped[day]![i],
-                        settlementStatus:
-                            _resolveSettlementBadge(grouped[day]![i]),
-                        canRespond:
-                            _isPendingSettlementForUser(grouped[day]![i]),
-                        isBusy: _busySettlementIds.contains(
-                          grouped[day]![i].metadata?['settlementId']
-                                  as String? ??
-                              grouped[day]![i].entityId ??
-                              '',
-                        ),
-                        onConfirm: () => _respondToSettlementRequest(
-                          grouped[day]![i],
-                          confirm: true,
-                        ),
-                        onReject: (reason) => _respondToSettlementRequest(
-                          grouped[day]![i],
-                          confirm: false,
-                          reason: reason,
-                        ),
-                        onTap: _isPendingSettlementForUser(grouped[day]![i])
-                            ? null
-                            : () async {
-                                final n = grouped[day]![i];
-                                try {
-                                  await repo.deleteNotification(n.id);
-                                  ref.read(dataRevisionProvider.notifier).bump();
-                                } catch (e) {
-                                  if (context.mounted) showAppError(context, e);
-                                }
-                                if (!context.mounted) return;
-                                _deepLink(context, n);
-                              },
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-        ],
-      ),
+        ),
       ),
     );
   }

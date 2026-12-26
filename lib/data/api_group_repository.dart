@@ -51,6 +51,47 @@ class ApiGroupRepository implements GroupRepository {
     cache!.saveGroups(actor.id, _groupList, _detailsByGroupId);
   }
 
+  Future<void> _persistCacheAsync() async {
+    final actor = _getCurrentUser();
+    if (actor == null || cache == null) return;
+    await cache!.saveGroupsAsync(actor.id, _groupList, _detailsByGroupId);
+  }
+
+  void _persistSingleGroupCache(String groupId) {
+    final actor = _getCurrentUser();
+    if (actor == null || cache == null) return;
+    final detail = _detailsByGroupId[groupId];
+    GroupListItem? item;
+    for (final candidate in _groupList) {
+      if (candidate.group.id == groupId) {
+        item = candidate;
+        break;
+      }
+    }
+    if (item != null && detail != null) {
+      cache!.saveGroupSnapshot(
+        actor.id,
+        item,
+        detail,
+        fallbackList: _groupList,
+        fallbackDetails: _detailsByGroupId,
+      );
+    } else {
+      _persistCache();
+    }
+  }
+
+  void _removeGroupFromCache(String groupId) {
+    final actor = _getCurrentUser();
+    if (actor == null || cache == null) return;
+    cache!.removeGroupSnapshot(
+      actor.id,
+      groupId,
+      fallbackList: _groupList,
+      fallbackDetails: _detailsByGroupId,
+    );
+  }
+
   @override
   Future<void> refresh() => syncFromServer();
 
@@ -78,7 +119,7 @@ class ApiGroupRepository implements GroupRepository {
           persist: false,
         );
       }
-      _persistCache();
+      await _persistCacheAsync();
       return;
     } on AppException catch (e) {
       if (e.code != AppErrorCode.notFound) rethrow;
@@ -101,7 +142,7 @@ class ApiGroupRepository implements GroupRepository {
     await Future.wait(
       items.map((item) => _legacyHydrateGroupDetail(item.group.id, persist: false)),
     );
-    _persistCache();
+    await _persistCacheAsync();
   }
 
   GroupDetailData _buildAndStoreDetail({
@@ -148,7 +189,7 @@ class ApiGroupRepository implements GroupRepository {
 
     _detailsByGroupId[group.id] = hydrated;
     _upsertGroupListItemFromDetail(hydrated);
-    if (persist) _persistCache();
+    if (persist) _persistSingleGroupCache(group.id);
     return hydrated;
   }
 
@@ -574,7 +615,7 @@ class ApiGroupRepository implements GroupRepository {
     await _client.deleteJson('/api/v1/groups/$groupId');
     _detailsByGroupId.remove(groupId);
     _groupList.removeWhere((g) => g.group.id == groupId);
-    _persistCache();
+    _removeGroupFromCache(groupId);
   }
 
   @override
@@ -624,7 +665,7 @@ class ApiGroupRepository implements GroupRepository {
     await _client.postJson('/api/v1/groups/$groupId/leave');
     _detailsByGroupId.remove(groupId);
     _groupList.removeWhere((g) => g.group.id == groupId);
-    _persistCache();
+    _removeGroupFromCache(groupId);
   }
 
   @override

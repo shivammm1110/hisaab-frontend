@@ -128,6 +128,29 @@ final categoriesByIdProvider = Provider<Map<String, Category>>((ref) {
   return {for (final c in cats) c.id: c};
 });
 
+/// Memoized dashboard computation scoped by [monthKey] and [dataRevisionProvider].
+final dashboardDataProvider = Provider.family<DashboardData, String>((ref, monthKey) {
+  ref.watch(dataRevisionProvider);
+  return ref.watch(reportRepoProvider).getDashboard(monthKey);
+});
+
+/// Memoized personal month summary scoped by [monthKey] and [dataRevisionProvider].
+final personalMonthSummaryProvider =
+    Provider.family<PersonalMonthSummary, String>((ref, monthKey) {
+  ref.watch(dataRevisionProvider);
+  return ref.watch(personalRepoProvider).getMonthSummary(monthKey);
+});
+
+/// Memoized personal report analytics scoped by date range and [dataRevisionProvider].
+final personalReportProvider = Provider.family<PersonalReportData,
+    ({String startYmd, String endYmd})>((ref, range) {
+  ref.watch(dataRevisionProvider);
+  return ref.watch(reportRepoProvider).getPersonalReport(
+        startYmd: range.startYmd,
+        endYmd: range.endYmd,
+      );
+});
+
 enum AppTabSyncTarget {
   dashboard('tab:dashboard'),
   personal('tab:personal'),

@@ -79,12 +79,10 @@ class _PersonalReportsScreenState extends ConsumerState<PersonalReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(dataRevisionProvider);
     final range = _resolveRange();
-    final reportRepo = ref.watch(reportRepoProvider);
-    final report = reportRepo.getPersonalReport(
-      startYmd: range.start,
-      endYmd: range.end,
+    final reportRepo = ref.read(reportRepoProvider);
+    final report = ref.watch(
+      personalReportProvider((startYmd: range.start, endYmd: range.end)),
     );
     final topFive = report.categorySlices.take(5).toList();
     final ext = context.hisaab;

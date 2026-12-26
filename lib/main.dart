@@ -1,5 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive/hive.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app/app.dart';
@@ -18,7 +21,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppEnv.load();
   final prefs = await SharedPreferences.getInstance();
-  final cache = LocalApiCache(prefs);
+  final cacheBox = await _openApiCacheBox();
+  final cache = LocalApiCache(prefs, hiveBox: cacheBox);
   final database = await LocalHisaabDatabase.open();
   final apiClient = HisaabApiClient(prefs: prefs);
 
@@ -87,4 +91,21 @@ Future<void> main() async {
       child: const HisaabApp(),
     ),
   );
+}
+
+Future<Box<String>?> _openApiCacheBox() async {
+  try {
+    if (!kIsWeb) {
+      final appDocDir = await getApplicationDocumentsDirectory();
+      Hive.init(appDocDir.path);
+    }
+    return await Hive.openBox<String>(LocalApiCache.hiveBoxName);
+  } catch (_) {
+    try {
+      await Hive.deleteBoxFromDisk(LocalApiCache.hiveBoxName);
+      return await Hive.openBox<String>(LocalApiCache.hiveBoxName);
+    } catch (_) {
+      return null;
+    }
+  }
 }

@@ -24,6 +24,8 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
   _SharedFilter _filter = _SharedFilter.all;
   GroupStatus _status = GroupStatus.active;
   final _searchCtrl = TextEditingController();
+  final _debouncer = SearchDebouncer();
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -38,6 +40,7 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
 
   @override
   void dispose() {
+    _debouncer.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -186,7 +189,7 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
         .watch(groupRepoProvider)
         .listGroups(
           status: _status == GroupStatus.archived ? GroupStatus.archived : null,
-          search: _searchCtrl.text,
+          search: _searchQuery,
         )
         .where(
           (g) => _status == GroupStatus.archived ? true : !g.group.isArchived,
@@ -209,6 +212,13 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
     final ext = context.hisaab;
     final primary = Theme.of(context).colorScheme.primary;
     final secondary = Theme.of(context).colorScheme.secondary;
+    final showSkeleton = nothingVisible &&
+        _searchQuery.isEmpty &&
+        _status == GroupStatus.active &&
+        ref.watch(
+          tabSyncProvider
+              .select((s) => s.isSyncing(AppTabSyncTarget.groups.key)),
+        );
 
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
@@ -242,19 +252,28 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
                         Expanded(
                           child: TextField(
                             controller: _searchCtrl,
-                            onChanged: (_) => setState(() {}),
+                            onChanged: (value) => _debouncer.run(() {
+                              if (mounted) {
+                                setState(() => _searchQuery = value);
+                              }
+                            }),
                             decoration: InputDecoration(
                               hintText: 'Search chats & groups...',
                               prefixIcon: const Icon(Icons.search_rounded),
-                              suffixIcon: _searchCtrl.text.isNotEmpty
-                                  ? IconButton(
-                                      onPressed: () {
-                                        _searchCtrl.clear();
-                                        setState(() {});
-                                      },
-                                      icon: const Icon(Icons.close_rounded),
-                                    )
-                                  : null,
+                              suffixIcon:
+                                  ValueListenableBuilder<TextEditingValue>(
+                                valueListenable: _searchCtrl,
+                                builder: (_, val, _) => val.text.isNotEmpty
+                                    ? IconButton(
+                                        onPressed: () {
+                                          _debouncer.cancel();
+                                          _searchCtrl.clear();
+                                          setState(() => _searchQuery = '');
+                                        },
+                                        icon: const Icon(Icons.close_rounded),
+                                      )
+                                    : const SizedBox.shrink(),
+                              ),
                             ),
                           ),
                         ),
@@ -308,7 +327,14 @@ class _GroupsListScreenState extends ConsumerState<GroupsListScreen> {
                 ),
               ),
             ),
-            if (nothingVisible)
+            if (showSkeleton)
+              const SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, 4, 16, 100),
+                sliver: SliverToBoxAdapter(
+                  child: ListLoadingSkeleton(),
+                ),
+              )
+            else if (nothingVisible)
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
                 sliver: SliverToBoxAdapter(

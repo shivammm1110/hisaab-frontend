@@ -68,134 +68,159 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
     return GroupHeaderScaffold(
       groupId: groupId,
       activeTab: GroupSectionTab.balances,
-      builder: (context, detail) {
+      sliverBuilder: (context, detail) {
         final plan = detail.settlementPlan;
         final balances = detail.balances.members;
         final memberById = {for (final m in detail.members) m.id: m};
         final pendingForMe = detail.pendingRequestsForCaller;
         final isReadOnly = detail.group.isArchived || detail.group.isDeleted;
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (pendingForMe.isNotEmpty) ...[
-              Text(
-                'Confirmation requests for you',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 8),
-              for (final s in pendingForMe)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: SoftCard(
-                    color: ext.warningSurface,
-                    borderColor: ext.warningColor.withValues(alpha: 0.35),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${memberById[s.fromMemberId]?.displayName ?? 'Member'} sent a settlement request',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                            ),
-                            Text(
-                              Money.formatInr(s.amountPaise),
-                              style: tabularStyle(
-                                Theme.of(context).textTheme.titleLarge?.copyWith(
-                                      color: Theme.of(context).colorScheme.primary,
+        return [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (pendingForMe.isNotEmpty) ...[
+                    Text(
+                      'Confirmation requests for you',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    for (final s in pendingForMe)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: SoftCard(
+                          color: ext.warningSurface,
+                          borderColor:
+                              ext.warningColor.withValues(alpha: 0.35),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${memberById[s.fromMemberId]?.displayName ?? 'Member'} sent a settlement request',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium,
                                     ),
+                                  ),
+                                  Text(
+                                    Money.formatInr(s.amountPaise),
+                                    style: tabularStyle(
+                                      Theme.of(context)
+                                          .textTheme
+                                          .titleLarge
+                                          ?.copyWith(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                          ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${memberById[s.fromMemberId]?.displayName ?? 'Member'} → You (${memberById[s.toMemberId]?.displayName ?? 'You'})${s.note.isNotEmpty ? ' · ${s.note}' : ''} · Verify receipt',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        const SizedBox(height: 10),
-                        SettlementDecisionActions(
-                          settlementId: s.id,
-                          isBusy: _busySettlementIds.contains(s.id) || isReadOnly,
-                          onAccept: () => _respondSettlement(s, accept: true),
-                          onReject: (reason) => _respondSettlement(
-                            s,
-                            accept: false,
-                            reason: reason,
+                              const SizedBox(height: 4),
+                              Text(
+                                '${memberById[s.fromMemberId]?.displayName ?? 'Member'} → You (${memberById[s.toMemberId]?.displayName ?? 'You'})${s.note.isNotEmpty ? ' · ${s.note}' : ''} · Verify receipt',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              const SizedBox(height: 10),
+                              SettlementDecisionActions(
+                                settlementId: s.id,
+                                isBusy: _busySettlementIds.contains(s.id) ||
+                                    isReadOnly,
+                                onAccept: () =>
+                                    _respondSettlement(s, accept: true),
+                                onReject: (reason) => _respondSettlement(
+                                  s,
+                                  accept: false,
+                                  reason: reason,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    const SizedBox(height: 8),
+                  ],
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Suggested settlement plan',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () =>
+                            context.push('/groups/$groupId/settle'),
+                        icon: const Icon(Icons.history_rounded, size: 17),
+                        label: Text('History (${detail.settlements.length})'),
+                      ),
+                    ],
                   ),
-                ),
-              const SizedBox(height: 8),
-            ],
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    'Suggested settlement plan',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: () => context.push('/groups/$groupId/settle'),
-                  icon: const Icon(Icons.history_rounded, size: 17),
-                  label: Text('History (${detail.settlements.length})'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (plan.isEmpty)
-              SoftCard(
-                color: ext.positiveSurface,
-                borderColor: ext.positiveColor.withValues(alpha: 0.35),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.check_circle_rounded,
-                      color: ext.positiveColor,
-                      size: 28,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 8),
+                  if (plan.isEmpty)
+                    SoftCard(
+                      color: ext.positiveSurface,
+                      borderColor: ext.positiveColor.withValues(alpha: 0.35),
+                      child: Row(
                         children: [
-                          Text(
-                            'All settled up',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(color: ext.positiveColor),
+                          Icon(
+                            Icons.check_circle_rounded,
+                            color: ext.positiveColor,
+                            size: 28,
                           ),
-                          Text(
-                            'Every member’s net balance is ₹0.00.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'All settled up',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium
+                                      ?.copyWith(color: ext.positiveColor),
+                                ),
+                                Text(
+                                  'Every member’s net balance is ₹0.00.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
                           ),
+                          if (!isReadOnly)
+                            TextButton(
+                              onPressed: () =>
+                                  context.push('/groups/$groupId/settle'),
+                              child: const Text('Record entry'),
+                            ),
                         ],
                       ),
                     ),
-                    if (!isReadOnly)
-                      TextButton(
-                        onPressed: () => context.push('/groups/$groupId/settle'),
-                        child: const Text('Record entry'),
-                      ),
-                  ],
-                ),
-              )
-            else
-              for (final step in plan)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: SoftCard(
+                ],
+              ),
+            ),
+          ),
+          if (plan.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              sliver: SliverList.separated(
+                itemCount: plan.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                itemBuilder: (context, idx) {
+                  final step = plan[idx];
+                  return SoftCard(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -252,7 +277,8 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                     .where(
                                       (s) =>
                                           s.isPending &&
-                                          s.fromMemberId == step.fromMember.id &&
+                                          s.fromMemberId ==
+                                              step.fromMember.id &&
                                           s.toMemberId == step.toMember.id,
                                     )
                                     .firstOrNull;
@@ -352,18 +378,27 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                         ),
                       ],
                     ),
-                  ),
-                ),
-            const SizedBox(height: 18),
-            Text(
-              'Per-member breakdown',
-              style: Theme.of(context).textTheme.titleLarge,
+                  );
+                },
+              ),
             ),
-            const SizedBox(height: 10),
-            for (final b in balances)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: SoftCard(
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                'Per-member breakdown',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+            sliver: SliverList.separated(
+              itemCount: balances.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, idx) {
+                final b = balances[idx];
+                return SoftCard(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -396,9 +431,10 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                                     ),
                                     if (!b.member.isActive)
                                       PillBadge(
-                                        label: b.member.status == MemberStatus.left
-                                            ? 'Left'
-                                            : 'Removed',
+                                        label:
+                                            b.member.status == MemberStatus.left
+                                                ? 'Left'
+                                                : 'Removed',
                                         backgroundColor: ext.softSurface,
                                         textColor: ext.mutedText,
                                       ),
@@ -458,10 +494,11 @@ class _GroupBalancesScreenState extends ConsumerState<GroupBalancesScreen> {
                       ),
                     ],
                   ),
-                ),
-              ),
-          ],
-        );
+                );
+              },
+            ),
+          ),
+        ];
       },
     );
   }

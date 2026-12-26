@@ -89,7 +89,10 @@ class ApiPersonalRepository implements PersonalRepository {
     }
 
     _transactions = loadedTxns;
-    _persistCache();
+    final currentUser = _getCurrentUser();
+    if (currentUser != null && cache != null) {
+      await cache!.savePersonalAsync(currentUser.id, _categories, _transactions);
+    }
   }
 
   UserProfile _requireActor() {

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../app/theme.dart';
 import '../../../domain/dates.dart';
 import '../../../domain/models.dart';
+import '../../../state/providers.dart';
 import '../../widgets/common_widgets.dart';
 import '../../widgets/group_header_shell.dart';
 
@@ -19,7 +20,10 @@ class GroupActivityScreen extends ConsumerStatefulWidget {
 }
 
 class _GroupActivityScreenState extends ConsumerState<GroupActivityScreen> {
+  static const int _pageSize = 40;
+
   String _filterGroup = 'All';
+  int _visibleLimit = _pageSize;
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +32,13 @@ class _GroupActivityScreenState extends ConsumerState<GroupActivityScreen> {
     return GroupHeaderScaffold(
       groupId: widget.groupId,
       activeTab: GroupSectionTab.activity,
-      builder: (context, detail) {
+      onReachEnd: () {
+        final detail = ref.read(groupRepoProvider).getGroupDetail(widget.groupId);
+        if (_visibleLimit < detail.activities.length) {
+          setState(() => _visibleLimit += _pageSize);
+        }
+      },
+      sliverBuilder: (context, detail) {
         final filters = detail.group.isDirect
             ? const ['All', 'Expense', 'Settlement']
             : const [
@@ -46,55 +56,94 @@ class _GroupActivityScreenState extends ConsumerState<GroupActivityScreen> {
           return a.action.filterGroup == activeFilter;
         }).toList();
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
+        final visibleCount =
+            items.length < _visibleLimit ? items.length : _visibleLimit;
+        final visibleItems = items.take(visibleCount).toList();
+        final remainingCount = items.length - visibleItems.length;
+        final liveExpenseIds = {for (final e in detail.expenses) e.id};
+
+        return [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final f in filters)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(f),
-                        selected: activeFilter == f,
-                        onSelected: (_) => setState(() => _filterGroup = f),
-                      ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final f in filters)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(f),
+                              selected: activeFilter == f,
+                              onSelected: (_) => setState(() {
+                                _filterGroup = f;
+                                _visibleLimit = _pageSize;
+                              }),
+                            ),
+                          ),
+                      ],
                     ),
+                  ),
+                  const SizedBox(height: 14),
                 ],
               ),
             ),
-            const SizedBox(height: 14),
-            if (items.isEmpty)
-              SoftCard(
-                child: Text(
-                  'No matching activity yet.',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: ext.mutedText,
-                      ),
-                ),
-              )
-            else
-              SoftCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    for (var i = 0; i < items.length; i++) ...[
-                      if (i > 0) const Divider(height: 1),
-                      _ActivityTile(
-                        activity: items[i],
-                        groupId: widget.groupId,
-                        expenseStillLive: detail.expenses.any(
-                          (e) => e.id == items[i].entityId,
+          ),
+          if (items.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+              sliver: SliverToBoxAdapter(
+                child: SoftCard(
+                  child: Text(
+                    'No matching activity yet.',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: ext.mutedText,
                         ),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
               ),
-          ],
-        );
+            )
+          else
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                0,
+                16,
+                remainingCount > 0 ? 12 : 100,
+              ),
+              sliver: SliverList.builder(
+                itemCount: visibleItems.length,
+                itemBuilder: (context, i) {
+                  final activity = visibleItems[i];
+                  return GroupedCardItemSlot(
+                    key: ValueKey(activity.id),
+                    isFirst: i == 0,
+                    isLast: i == visibleItems.length - 1,
+                    child: _ActivityTile(
+                      activity: activity,
+                      groupId: widget.groupId,
+                      expenseStillLive:
+                          liveExpenseIds.contains(activity.entityId),
+                    ),
+                  );
+                },
+              ),
+            ),
+          if (remainingCount > 0)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+              sliver: SliverToBoxAdapter(
+                child: LoadMoreListFooter(
+                  remainingCount: remainingCount,
+                  onLoadMore: () => setState(() => _visibleLimit += _pageSize),
+                ),
+              ),
+            ),
+        ];
       },
     );
   }

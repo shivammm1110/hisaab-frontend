@@ -40,23 +40,32 @@ class HisaabLogoMark extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(effectiveRadius),
-        child: Image.asset(
-          'assets/images/hisaab_logo.png',
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => Container(
-            decoration: const BoxDecoration(gradient: HisaabColors.heroGradient),
-            alignment: Alignment.center,
-            child: Text(
-              'H₹',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-                fontSize: size * 0.42,
+        child: Builder(
+          builder: (context) {
+            final dpr = MediaQuery.devicePixelRatioOf(context);
+            final targetPx = (size * dpr).round().clamp(32, 512);
+            return Image.asset(
+              'assets/images/hisaab_logo.png',
+              width: size,
+              height: size,
+              cacheWidth: targetPx,
+              cacheHeight: targetPx,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => Container(
+                decoration:
+                    const BoxDecoration(gradient: HisaabColors.heroGradient),
+                alignment: Alignment.center,
+                child: Text(
+                  'H₹',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: size * 0.42,
+                  ),
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
@@ -885,4 +894,198 @@ Future<String?> pickCalendarDate(
   );
   if (picked == null) return null;
   return DateFormat('yyyy-MM-dd').format(picked);
+}
+
+/// Renders one row of a grouped [SoftCard]-styled list inside a lazy
+/// [SliverList.builder] / [ListView.builder], preserving outer borders,
+/// corner rounding on the first/last row, and hairlines between siblings.
+class GroupedCardItemSlot extends StatelessWidget {
+  const GroupedCardItemSlot({
+    super.key,
+    required this.isFirst,
+    required this.isLast,
+    required this.child,
+    this.radius = 22,
+  });
+
+  final bool isFirst;
+  final bool isLast;
+  final Widget child;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = context.hisaab;
+    final borderRadius = BorderRadius.vertical(
+      top: isFirst ? Radius.circular(radius) : Radius.zero,
+      bottom: isLast ? Radius.circular(radius) : Radius.zero,
+    );
+    final side = BorderSide(color: ext.borderColor, width: 1);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: ext.cardSurface,
+        borderRadius: borderRadius,
+        border: Border(
+          left: side,
+          right: side,
+          top: isFirst ? side : BorderSide.none,
+          bottom: isLast ? side : BorderSide.none,
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: Material(
+          color: Colors.transparent,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              child,
+              if (!isLast) const Divider(height: 1),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact incremental pagination trigger shown at the end of paginated lists.
+class LoadMoreListFooter extends StatelessWidget {
+  const LoadMoreListFooter({
+    super.key,
+    required this.remainingCount,
+    required this.onLoadMore,
+  });
+
+  final int remainingCount;
+  final VoidCallback onLoadMore;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 6),
+      child: Center(
+        child: OutlinedButton.icon(
+          onPressed: onLoadMore,
+          icon: const Icon(Icons.expand_more_rounded, size: 18),
+          label: Text('Show more ($remainingCount remaining)'),
+        ),
+      ),
+    );
+  }
+}
+
+/// Coalesces rapid search keystrokes into a single trailing rebuild.
+class SearchDebouncer {
+  SearchDebouncer({this.delay = const Duration(milliseconds: 220)});
+
+  final Duration delay;
+  Timer? _timer;
+
+  void run(VoidCallback action) {
+    _timer?.cancel();
+    _timer = Timer(delay, action);
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void dispose() => cancel();
+}
+
+/// Neutral rounded skeleton bar without infinite animations so layout & tests
+/// settle immediately.
+class SkeletonBox extends StatelessWidget {
+  const SkeletonBox({
+    super.key,
+    this.width,
+    required this.height,
+    this.radius = 12,
+  });
+
+  final double? width;
+  final double height;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = context.hisaab;
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: ext.borderColor.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(radius),
+      ),
+    );
+  }
+}
+
+class DashboardLoadingSkeleton extends StatelessWidget {
+  const DashboardLoadingSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SkeletonBox(height: 170, radius: 26),
+        SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(child: SkeletonBox(height: 92, radius: 22)),
+            SizedBox(width: 12),
+            Expanded(child: SkeletonBox(height: 92, radius: 22)),
+          ],
+        ),
+        SizedBox(height: 16),
+        SkeletonBox(height: 120, radius: 22),
+        SizedBox(height: 14),
+        SkeletonBox(height: 140, radius: 22),
+      ],
+    );
+  }
+}
+
+class ListLoadingSkeleton extends StatelessWidget {
+  const ListLoadingSkeleton({super.key, this.itemCount = 4});
+
+  final int itemCount;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < itemCount; i++) ...[
+          const SoftCard(
+            padding: EdgeInsets.all(14),
+            child: Row(
+              children: [
+                SkeletonBox(width: 44, height: 44, radius: 14),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SkeletonBox(width: 140, height: 14, radius: 6),
+                      SizedBox(height: 8),
+                      SkeletonBox(width: 95, height: 11, radius: 6),
+                    ],
+                  ),
+                ),
+                SizedBox(width: 12),
+                SkeletonBox(width: 68, height: 18, radius: 8),
+              ],
+            ),
+          ),
+          if (i < itemCount - 1) const SizedBox(height: 10),
+        ],
+      ],
+    );
+  }
 }

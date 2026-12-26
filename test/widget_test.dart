@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,9 +18,11 @@ import 'package:hisaab/domain/models.dart';
 import 'package:hisaab/domain/split_calculator.dart';
 import 'package:hisaab/state/providers.dart';
 import 'package:hisaab/ui/screens/auth/forgot_password_screen.dart';
+import 'package:hisaab/ui/screens/dashboard/dashboard_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expense_detail_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expense_form_screen.dart';
 import 'package:hisaab/ui/screens/groups/group_expenses_screen.dart';
+import 'package:hisaab/ui/widgets/common_widgets.dart';
 
 void main() {
   setUpAll(() {
@@ -86,8 +90,16 @@ void main() {
 
     await tester.tap(find.text('Goa Beach Trip'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Anjuna Beach Villa'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('Anjuna Beach Villa'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Balances'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Balances'));
     await tester.pumpAndSettle();
     expect(find.text('Suggested settlement plan'), findsOneWidget);
@@ -725,6 +737,7 @@ void main() {
       find.widgetWithText(TextField, 'Search chats & groups...'),
       'Spice Route',
     );
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull, reason: 'after search');
     expect(find.text('Asha Patel'), findsOneWidget);
@@ -1040,6 +1053,51 @@ void main() {
     expect(loginRes.user.email, 'rohan.reset@example.com');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Dashboard shows loading skeleton while initial sync runs on empty ledger',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({'hisaab_onboarding_completed': true});
+    final prefs = await SharedPreferences.getInstance();
+    final db = LocalHisaabDatabase.inMemory(seedDemo: false);
+    final authRepo = LocalAuthRepository(db);
+    await authRepo.register(
+      name: 'Meera Nair',
+      email: 'meera@example.com',
+      password: 'StrongPassword#2026',
+      phone: '9876543211',
+    );
+    await authRepo.verifyEmail(email: 'meera@example.com', code: '000000');
+
+    final syncGate = Completer<void>();
+    final spyPersonal = _SpyPersonalRepository(LocalPersonalRepository(db))
+      ..onRefreshHook = () => syncGate.future;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+          authRepoProvider.overrideWithValue(authRepo),
+          personalRepoProvider.overrideWithValue(spyPersonal),
+        ],
+        child: MaterialApp(
+          theme: HisaabTheme.light(),
+          home: const Scaffold(body: DashboardScreen()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(DashboardLoadingSkeleton), findsOneWidget);
+    expect(find.text('Start your Hisaab'), findsNothing);
+
+    syncGate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(DashboardLoadingSkeleton), findsNothing);
+    expect(find.text('Start your Hisaab'), findsOneWidget);
+  });
 }
 
 class _SpyAuthRepository implements AuthRepository {
@@ -1120,6 +1178,7 @@ class _SpyPersonalRepository implements PersonalRepository {
   _SpyPersonalRepository(this._inner);
   final PersonalRepository _inner;
   int refreshCalls = 0;
+  Future<void> Function()? onRefreshHook;
   Object? nextCategoryError;
   Object? nextArchiveError;
 
@@ -1232,8 +1291,11 @@ class _SpyPersonalRepository implements PersonalRepository {
   @override
   Future<void> restoreTransaction(String id) => _inner.restoreTransaction(id);
   @override
-  Future<void> refresh() {
+  Future<void> refresh() async {
     refreshCalls++;
+    if (onRefreshHook != null) {
+      await onRefreshHook!();
+    }
     return _inner.refresh();
   }
 }

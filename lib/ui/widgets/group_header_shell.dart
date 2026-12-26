@@ -66,13 +66,18 @@ class GroupHeaderScaffold extends ConsumerStatefulWidget {
     super.key,
     required this.groupId,
     required this.activeTab,
-    required this.builder,
+    this.builder,
+    this.sliverBuilder,
+    this.onReachEnd,
     this.floatingActionButton,
-  });
+  }) : assert(builder != null || sliverBuilder != null);
 
   final String groupId;
   final GroupSectionTab activeTab;
-  final Widget Function(BuildContext context, GroupDetailData detail) builder;
+  final Widget Function(BuildContext context, GroupDetailData detail)? builder;
+  final List<Widget> Function(BuildContext context, GroupDetailData detail)?
+      sliverBuilder;
+  final VoidCallback? onReachEnd;
   final Widget? floatingActionButton;
 
   @override
@@ -145,12 +150,21 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
 
     return Scaffold(
       floatingActionButton: widget.floatingActionButton,
-      body: RefreshIndicator(
-        onRefresh: () =>
-            ref.read(tabSyncProvider.notifier).syncGroup(widget.groupId),
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
+      body: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (widget.onReachEnd != null &&
+              notification.metrics.pixels >=
+                  notification.metrics.maxScrollExtent - 320) {
+            widget.onReachEnd!();
+          }
+          return false;
+        },
+        child: RefreshIndicator(
+          onRefresh: () =>
+              ref.read(tabSyncProvider.notifier).syncGroup(widget.groupId),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
             SliverToBoxAdapter(
               child: SafeArea(
                 bottom: false,
@@ -457,13 +471,17 @@ class _GroupHeaderScaffoldState extends ConsumerState<GroupHeaderScaffold> {
               ),
             ),
           ),
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
-            sliver: SliverToBoxAdapter(
-              child: widget.builder(context, detail),
+          if (widget.sliverBuilder != null)
+            ...widget.sliverBuilder!(context, detail)
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+              sliver: SliverToBoxAdapter(
+                child: widget.builder!(context, detail),
+              ),
             ),
-          ),
         ],
+      ),
       ),
       ),
     );

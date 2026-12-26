@@ -260,8 +260,6 @@ class _HisaabShellState extends ConsumerState<HisaabShell>
       Future.microtask(() => _syncRealtimeAttachment(user?.id));
     }
     final location = widget.location;
-    final unread = ref.watch(unreadNotificationsProvider);
-    final isSyncing = ref.watch(tabSyncProvider.select((s) => s.isAnySyncing));
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 900;
 
@@ -271,13 +269,7 @@ class _HisaabShellState extends ConsumerState<HisaabShell>
         child: Stack(
           children: [
             widget.child,
-            if (isSyncing)
-              const Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: LinearProgressIndicator(minHeight: 2.5),
-              ),
+            const _SyncProgressOverlay(),
           ],
         ),
       ),
@@ -291,7 +283,6 @@ class _HisaabShellState extends ConsumerState<HisaabShell>
               location: location,
               userName: user?.name ?? 'User',
               initials: user?.initials ?? 'U',
-              unreadCount: unread,
               onQuickAdd: () => showQuickAddSheet(context, ref),
               onSelectTab: (path, target) => _openTab(context, ref, path, target),
             ),
@@ -321,8 +312,7 @@ class _HisaabShellState extends ConsumerState<HisaabShell>
                 ],
               ),
               actions: [
-                _NotificationBellButton(
-                  unreadCount: unread,
+                _LiveNotificationBellButton(
                   onTap: () => _openTab(
                     context,
                     ref,
@@ -402,6 +392,37 @@ class _HisaabShellState extends ConsumerState<HisaabShell>
         loc == '/reports' ||
         loc == '/notifications' ||
         loc == '/settings';
+  }
+}
+
+class _SyncProgressOverlay extends ConsumerWidget {
+  const _SyncProgressOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isSyncing = ref.watch(tabSyncProvider.select((s) => s.isAnySyncing));
+    if (!isSyncing) return const SizedBox.shrink();
+    return const Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: LinearProgressIndicator(minHeight: 2.5),
+    );
+  }
+}
+
+class _LiveNotificationBellButton extends ConsumerWidget {
+  const _LiveNotificationBellButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final unreadCount = ref.watch(unreadNotificationsProvider);
+    return _NotificationBellButton(
+      unreadCount: unreadCount,
+      onTap: onTap,
+    );
   }
 }
 
@@ -611,7 +632,6 @@ class _DesktopSidebar extends StatelessWidget {
     required this.location,
     required this.userName,
     required this.initials,
-    required this.unreadCount,
     required this.onQuickAdd,
     required this.onSelectTab,
   });
@@ -619,7 +639,6 @@ class _DesktopSidebar extends StatelessWidget {
   final String location;
   final String userName;
   final String initials;
-  final int unreadCount;
   final VoidCallback onQuickAdd;
   final void Function(String path, AppTabSyncTarget target) onSelectTab;
 
@@ -696,13 +715,20 @@ class _DesktopSidebar extends StatelessWidget {
                   selected: location.startsWith('/reports'),
                   onTap: () => onSelectTab('/reports', AppTabSyncTarget.reports),
                 ),
-                _SidebarTile(
-                  icon: Icons.notifications_rounded,
-                  label: 'Notifications',
-                  badgeCount: unreadCount,
-                  selected: location.startsWith('/notifications'),
-                  onTap: () =>
-                      onSelectTab('/notifications', AppTabSyncTarget.notifications),
+                Consumer(
+                  builder: (context, ref, _) {
+                    final unreadCount = ref.watch(unreadNotificationsProvider);
+                    return _SidebarTile(
+                      icon: Icons.notifications_rounded,
+                      label: 'Notifications',
+                      badgeCount: unreadCount,
+                      selected: location.startsWith('/notifications'),
+                      onTap: () => onSelectTab(
+                        '/notifications',
+                        AppTabSyncTarget.notifications,
+                      ),
+                    );
+                  },
                 ),
                 _SidebarTile(
                   icon: Icons.settings_rounded,

@@ -22,15 +22,23 @@ class GroupExpensesScreen extends ConsumerStatefulWidget {
 }
 
 class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
+  static const int _pageSize = 40;
+
   final _searchCtrl = TextEditingController();
+  final _debouncer = SearchDebouncer();
+  String _searchQuery = '';
   String? _memberFilter;
   String? _categoryFilter;
+  int _visibleLimit = _pageSize;
 
   @override
   void dispose() {
+    _debouncer.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
+
+  void _resetPagination() => _visibleLimit = _pageSize;
 
   @override
   Widget build(BuildContext context) {
@@ -40,6 +48,12 @@ class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
     return GroupHeaderScaffold(
       groupId: widget.groupId,
       activeTab: GroupSectionTab.expenses,
+      onReachEnd: () {
+        final detail = ref.read(groupRepoProvider).getGroupDetail(widget.groupId);
+        if (_visibleLimit < detail.expenses.length) {
+          setState(() => _visibleLimit += _pageSize);
+        }
+      },
       floatingActionButton: Builder(
         builder: (ctx) {
           final detail = ref.read(groupRepoProvider).getGroupDetail(widget.groupId);
@@ -56,9 +70,9 @@ class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
           );
         },
       ),
-      builder: (context, detail) {
+      sliverBuilder: (context, detail) {
         final memberById = {for (final m in detail.members) m.id: m};
-        final q = _searchCtrl.text.trim().toLowerCase();
+        final q = _searchQuery.trim().toLowerCase();
 
         final filtered = detail.expenses.where((e) {
           if (q.isNotEmpty && !e.title.toLowerCase().contains(q)) {
@@ -75,133 +89,218 @@ class _GroupExpensesScreenState extends ConsumerState<GroupExpensesScreen> {
           return true;
         }).toList();
 
+        final visibleCount =
+            filtered.length < _visibleLimit ? filtered.length : _visibleLimit;
+        final visibleExpenses = filtered.take(visibleCount).toList();
+        final remainingCount = filtered.length - visibleExpenses.length;
+
         final grouped = <String, List<Expense>>{};
-        for (final e in filtered) {
+        for (final e in visibleExpenses) {
           grouped.putIfAbsent(e.expenseDate, () => []).add(e);
         }
         final days = grouped.keys.toList()..sort((a, b) => b.compareTo(a));
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _searchCtrl,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      hintText: detail.group.isDirect
-                          ? 'Search 1-to-1 expenses...'
-                          : 'Search group expenses...',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: _searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() {});
-                              },
-                              icon: const Icon(Icons.close_rounded),
-                            )
-                          : null,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Filter expenses',
-                  style: IconButton.styleFrom(
-                    backgroundColor: (_memberFilter != null || _categoryFilter != null)
-                        ? Theme.of(context).colorScheme.primary
-                        : Theme.of(context).colorScheme.secondary,
-                    foregroundColor: (_memberFilter != null || _categoryFilter != null)
-                        ? Colors.white
-                        : Theme.of(context).colorScheme.primary,
-                    minimumSize: const Size(50, 50),
-                  ),
-                  onPressed: () => _openFilterSheet(context, detail.members),
-                  icon: const Icon(Icons.tune_rounded),
-                ),
-              ],
-            ),
-            if (_memberFilter != null || _categoryFilter != null) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
+        final flatRows = <({
+          String? dayHeader,
+          Expense? expense,
+          bool isFirst,
+          bool isLast,
+        })>[];
+        for (final day in days) {
+          flatRows.add((dayHeader: day, expense: null, isFirst: false, isLast: false));
+          final dayItems = grouped[day]!;
+          for (var i = 0; i < dayItems.length; i++) {
+            flatRows.add((
+              dayHeader: null,
+              expense: dayItems[i],
+              isFirst: i == 0,
+              isLast: i == dayItems.length - 1,
+            ));
+          }
+        }
+
+        return [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_memberFilter != null)
-                    InputChip(
-                      label: Text(
-                        memberById[_memberFilter]?.displayName ?? 'Member',
-                      ),
-                      onDeleted: () => setState(() => _memberFilter = null),
-                    ),
-                  if (_categoryFilter != null)
-                    InputChip(
-                      label: Text(
-                        categories[_categoryFilter]?.name ?? 'Category',
-                      ),
-                      onDeleted: () => setState(() => _categoryFilter = null),
-                    ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 14),
-            if (filtered.isEmpty)
-              EmptyStateCard(
-                icon: Icons.receipt_long_rounded,
-                title: detail.group.isDirect
-                    ? 'No 1-to-1 expenses yet'
-                    : 'No group expenses yet',
-                subtitle: detail.group.isDeleted
-                    ? 'Deleted by ${detail.group.deletedByName ?? 'owner'} · read-only.'
-                    : detail.group.isArchived
-                        ? 'This split is archived.'
-                        : detail.group.isDirect
-                            ? 'Add an expense to split it with ${detail.displayTitle}.'
-                            : 'Add an expense to split it among members.',
-                actionLabel: (detail.group.isArchived || detail.group.isDeleted)
-                    ? null
-                    : 'Add expense',
-                onAction: (detail.group.isArchived || detail.group.isDeleted)
-                    ? null
-                    : () => context.push('/groups/${widget.groupId}/expenses/new'),
-              )
-            else
-              for (final day in days) ...[
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                  child: Text(
-                    CalendarDate.formatFriendlyDay(day),
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(color: ext.mutedText),
-                  ),
-                ),
-                SoftCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
+                  Row(
                     children: [
-                      for (var i = 0; i < grouped[day]!.length; i++) ...[
-                        if (i > 0) const Divider(height: 1),
-                        _GroupExpenseRow(
-                          expense: grouped[day]![i],
-                          callerMemberId: detail.callerMember.id,
-                          membersById: memberById,
-                          category: categories[grouped[day]![i].categoryId],
-                          onTap: () => context.push(
-                            '/groups/${widget.groupId}/expenses/${grouped[day]![i].id}',
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          onChanged: (value) => _debouncer.run(() {
+                            if (mounted) {
+                              setState(() {
+                                _searchQuery = value;
+                                _resetPagination();
+                              });
+                            }
+                          }),
+                          decoration: InputDecoration(
+                            hintText: detail.group.isDirect
+                                ? 'Search 1-to-1 expenses...'
+                                : 'Search group expenses...',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            suffixIcon:
+                                ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _searchCtrl,
+                              builder: (_, val, _) => val.text.isNotEmpty
+                                  ? IconButton(
+                                      onPressed: () {
+                                        _debouncer.cancel();
+                                        _searchCtrl.clear();
+                                        setState(() {
+                                          _searchQuery = '';
+                                          _resetPagination();
+                                        });
+                                      },
+                                      icon: const Icon(Icons.close_rounded),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
                           ),
                         ),
-                      ],
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        tooltip: 'Filter expenses',
+                        style: IconButton.styleFrom(
+                          backgroundColor:
+                              (_memberFilter != null || _categoryFilter != null)
+                                  ? Theme.of(context).colorScheme.primary
+                                  : Theme.of(context).colorScheme.secondary,
+                          foregroundColor:
+                              (_memberFilter != null || _categoryFilter != null)
+                                  ? Colors.white
+                                  : Theme.of(context).colorScheme.primary,
+                          minimumSize: const Size(50, 50),
+                        ),
+                        onPressed: () =>
+                            _openFilterSheet(context, detail.members),
+                        icon: const Icon(Icons.tune_rounded),
+                      ),
                     ],
                   ),
+                  if (_memberFilter != null || _categoryFilter != null) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        if (_memberFilter != null)
+                          InputChip(
+                            label: Text(
+                              memberById[_memberFilter]?.displayName ?? 'Member',
+                            ),
+                            onDeleted: () => setState(() {
+                              _memberFilter = null;
+                              _resetPagination();
+                            }),
+                          ),
+                        if (_categoryFilter != null)
+                          InputChip(
+                            label: Text(
+                              categories[_categoryFilter]?.name ?? 'Category',
+                            ),
+                            onDeleted: () => setState(() {
+                              _categoryFilter = null;
+                              _resetPagination();
+                            }),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                ],
+              ),
+            ),
+          ),
+          if (filtered.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+              sliver: SliverToBoxAdapter(
+                child: EmptyStateCard(
+                  icon: Icons.receipt_long_rounded,
+                  title: detail.group.isDirect
+                      ? 'No 1-to-1 expenses yet'
+                      : 'No group expenses yet',
+                  subtitle: detail.group.isDeleted
+                      ? 'Deleted by ${detail.group.deletedByName ?? 'owner'} · read-only.'
+                      : detail.group.isArchived
+                          ? 'This split is archived.'
+                          : detail.group.isDirect
+                              ? 'Add an expense to split it with ${detail.displayTitle}.'
+                              : 'Add an expense to split it among members.',
+                  actionLabel: (detail.group.isArchived || detail.group.isDeleted)
+                      ? null
+                      : 'Add expense',
+                  onAction: (detail.group.isArchived || detail.group.isDeleted)
+                      ? null
+                      : () =>
+                          context.push('/groups/${widget.groupId}/expenses/new'),
                 ),
-                const SizedBox(height: 12),
-              ],
-          ],
-        );
+              ),
+            )
+          else
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                0,
+                16,
+                remainingCount > 0 ? 12 : 100,
+              ),
+              sliver: SliverList.builder(
+                itemCount: flatRows.length,
+                itemBuilder: (context, index) {
+                  final row = flatRows[index];
+                  if (row.dayHeader != null) {
+                    return Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        4,
+                        index == 0 ? 6 : 16,
+                        4,
+                        6,
+                      ),
+                      child: Text(
+                        CalendarDate.formatFriendlyDay(row.dayHeader!),
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(color: ext.mutedText),
+                      ),
+                    );
+                  }
+                  final expense = row.expense!;
+                  return GroupedCardItemSlot(
+                    key: ValueKey(expense.id),
+                    isFirst: row.isFirst,
+                    isLast: row.isLast,
+                    child: _GroupExpenseRow(
+                      expense: expense,
+                      callerMemberId: detail.callerMember.id,
+                      membersById: memberById,
+                      category: categories[expense.categoryId],
+                      onTap: () => context.push(
+                        '/groups/${widget.groupId}/expenses/${expense.id}',
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          if (remainingCount > 0)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+              sliver: SliverToBoxAdapter(
+                child: LoadMoreListFooter(
+                  remainingCount: remainingCount,
+                  onLoadMore: () => setState(() => _visibleLimit += _pageSize),
+                ),
+              ),
+            ),
+        ];
       },
     );
   }

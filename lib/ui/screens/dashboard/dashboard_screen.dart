@@ -31,14 +31,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(dataRevisionProvider);
-    final user = ref.watch(currentUserProvider);
+    final firstName = ref.watch(
+      currentUserProvider.select((u) => (u?.name ?? 'Friend').split(' ').first),
+    );
     final monthKey = ref.watch(selectedMonthProvider);
     final categories = ref.watch(categoriesByIdProvider);
-    final data = ref.watch(reportRepoProvider).getDashboard(monthKey);
+    final data = ref.watch(dashboardDataProvider(monthKey));
+    final showLoadingSkeleton = data.isCompletelyEmpty &&
+        ref.watch(
+          tabSyncProvider
+              .select((s) => s.isSyncing(AppTabSyncTarget.dashboard.key)),
+        );
     final ext = context.hisaab;
-
-    final firstName = (user?.name ?? 'Friend').split(' ').first;
 
     return RefreshIndicator(
       onRefresh: () =>
@@ -75,7 +79,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ],
           ),
           const SizedBox(height: 18),
-          if (data.isCompletelyEmpty) ...[
+          if (showLoadingSkeleton) ...[
+            const DashboardLoadingSkeleton(),
+          ] else if (data.isCompletelyEmpty) ...[
             HeroGradientCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
